@@ -85,25 +85,106 @@ function durationTicks(
   return { tickvals, ticktext: tickvals.map((v) => formatDuration(v)) };
 }
 
+// --- Подписи значений (кнопка-переключатель в шапке карточки, см. WidgetCard) ---
+// Состояние локальное, по умолчанию выключено. Ниже — общие поля трейсов,
+// которые подмешиваются только при showLabels=true; иначе трейсы не меняются.
+
+const LABEL_FONT_SIZE = 11;
+// Белый ореол вокруг подписей линии: в комбо-графиках они ложатся поверх
+// столбцов, и без него оранжевый/голубой текст на синем не читается.
+const LABEL_HALO = [1, 1, 2, 2, 3, 3, 4].map((r) => `0 0 ${r}px #fff`).join(', ');
+
+/** Затемняет цвет #RRGGBB на долю k (0..1): подпись остаётся «цвета линии»,
+ * но светлые серии (оранжевая, голубая) читаются на белом ореоле. */
+function darken(hex: string, k: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (shift: number) => Math.round(((n >> shift) & 255) * (1 - k));
+  return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
+}
+
+/** Число для подписи: русская локаль (пробел — разделитель тысяч), не более
+ * 2 знаков после запятой. Пропуск (null) — без подписи. */
+function fmtLabel(v: number | null | undefined): string {
+  return v == null || !Number.isFinite(v)
+    ? ''
+    : v.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+}
+
+/** Подписи над столбцами: просто число. hoverinfo без «text» — иначе подпись
+ * продублируется в подсказке (у трейсов с hovertemplate hoverinfo игнорируется). */
+function barLabels(values: (number | null)[], show: boolean) {
+  return show
+    ? {
+        text: values.map(fmtLabel),
+        textposition: 'outside',
+        textfont: { size: LABEL_FONT_SIZE },
+        cliponaxis: false,
+        hoverinfo: 'x+y+name',
+      }
+    : {};
+}
+
+/** Подписи над точками линии. texts — тот же формат, что в подсказке
+ * (line_text), либо числа y. Цвет — как у линии, чтобы в комбо-графиках
+ * подписи линии не путались с подписями столбцов. Режим mode дополняется
+ * флагом «text» в самом трейсе. */
+function lineLabels(
+  texts: string[],
+  color: string,
+  show: boolean,
+  position: 'top center' | 'bottom center' | 'top left' = 'top center',
+) {
+  return show
+    ? {
+        text: texts,
+        textposition: position,
+        textfont: {
+          size: LABEL_FONT_SIZE,
+          color: darken(color, 0.25),
+          weight: 600,
+          shadow: LABEL_HALO,
+        },
+        cliponaxis: false,
+        hoverinfo: 'x+y+name',
+      }
+    : {};
+}
+
+/** Копия layout с отступом сверху под подписи над самыми высокими
+ * столбцами/точками. Всегда новый объект: Plotly мутирует переданный layout
+ * (дописывает xaxis/yaxis с типом и range), и общий BASE_LAYOUT, отданный
+ * напрямую, «заражал» осями соседние графики при перерисовке. */
+function labelsLayout(layout: Partial<Layout>, show: boolean): Partial<Layout> {
+  const t = layout.margin?.t ?? 0;
+  return { ...layout, margin: { ...layout.margin, t: show ? Math.max(t, 28) : t } };
+}
+
 function BarOrLine({
   data,
   mode,
+  showLabels = false,
 }: {
   data: { data: XYPoint[]; x_label: string; y_label: string };
   mode: 'bar' | 'line';
+  showLabels?: boolean;
 }) {
+  const ys = data.data.map((p) => p.y);
   const trace = {
     x: data.data.map((p) => p.x),
-    y: data.data.map((p) => p.y),
+    y: ys,
     type: mode === 'bar' ? 'bar' : 'scatter',
-    mode: mode === 'line' ? 'lines+markers' : undefined,
+    mode:
+      mode === 'line' ? (showLabels ? 'lines+markers+text' : 'lines+markers') : undefined,
     marker: { color: CHART.primary },
+    ...(mode === 'bar'
+      ? barLabels(ys, showLabels)
+      : lineLabels(ys.map(fmtLabel), CHART.primary, showLabels)),
   };
   return (
     <PlotBox>
       <Plot
         data={[trace] as Data[]}
-        layout={BASE_LAYOUT}
+        layout={labelsLayout(BASE_LAYOUT, showLabels)}
         style={PLOT_STYLE}
         config={PLOT_CONFIG}
         useResizeHandler
@@ -114,35 +195,42 @@ function BarOrLine({
 
 function MonthlyDynamics({
   data,
+  showLabels = false,
 }: {
   data: {
     data: XYPoint[];
     line_data: XYPoint[];
     line_text?: string[];
   };
+  showLabels?: boolean;
 }) {
+  const barYs = data.data.map((p) => p.y);
+  const lineYs = data.line_data.map((p) => p.y);
   const traces = [
     {
       x: data.data.map((p) => p.x),
-      y: data.data.map((p) => p.y),
+      y: barYs,
       type: 'bar',
       name: 'Операции',
       marker: { color: CHART.primary },
+      ...barLabels(barYs, showLabels),
     },
     {
       x: data.line_data.map((p) => p.x),
-      y: data.line_data.map((p) => p.y),
+      y: lineYs,
       type: 'scatter',
-      mode: 'lines+markers',
+      mode: showLabels ? 'lines+markers+text' : 'lines+markers',
       yaxis: 'y2',
       line: { color: CHART.secondary },
       showlegend: false,
       text: data.line_text,
       hovertemplate: '%{text}<extra></extra>',
+      // Подпись линии — тот же текст, что в подсказке (line_text, «2ч 15м»).
+      ...lineLabels(data.line_text ?? lineYs.map(fmtLabel), CHART.secondary, showLabels),
     },
   ];
   const layout: Partial<Layout> = {
-    ...BASE_LAYOUT,
+    ...labelsLayout(BASE_LAYOUT, showLabels),
     showlegend: true,
     legend: { orientation: 'h' },
     yaxis2: {
@@ -165,18 +253,29 @@ function MonthlyDynamics({
 
 function Heatmap({
   data,
+  showLabels = false,
 }: {
   data: { cells: { x: string; y: string; value: number }[] };
+  showLabels?: boolean;
 }) {
   const xs = Array.from(new Set(data.cells.map((c) => c.x))).sort();
   const ys = Array.from(new Set(data.cells.map((c) => c.y))).sort();
   const lookup = new Map(data.cells.map((c) => [`${c.x}|${c.y}`, c.value]));
   const z = ys.map((y) => xs.map((x) => lookup.get(`${x}|${y}`) ?? 0));
+  // Подпись ячейки — её значение (z); цвет текста Plotly подбирает под фон.
+  const labels = showLabels
+    ? { texttemplate: '%{z}', textfont: { size: LABEL_FONT_SIZE } }
+    : {};
   return (
     <PlotBox>
       <Plot
-        data={[{ type: 'heatmap', x: xs, y: ys, z, colorscale: SCALE_FREQUENCY }] as Data[]}
-        layout={BASE_LAYOUT}
+        data={
+          [
+            { type: 'heatmap', x: xs, y: ys, z, colorscale: SCALE_FREQUENCY, ...labels },
+          ] as Data[]
+        }
+        // Копия, а не сам BASE_LAYOUT: Plotly мутирует layout (см. labelsLayout).
+        layout={{ ...BASE_LAYOUT }}
         style={PLOT_STYLE}
         config={PLOT_CONFIG}
         useResizeHandler
@@ -419,29 +518,35 @@ function TopPaths({ data }: { data: { variants: VariantRow[] } }) {
 
 function OperationsDynamics({
   data,
+  showLabels = false,
 }: {
   data: { bars: XYPoint[]; line: XYPoint[]; bar_label: string; line_label: string };
+  showLabels?: boolean;
 }) {
+  const barYs = data.bars.map((p) => p.y);
+  const lineYs = data.line.map((p) => p.y);
   const traces = [
     {
       x: data.bars.map((p) => p.x),
-      y: data.bars.map((p) => p.y),
+      y: barYs,
       type: 'bar',
       name: data.bar_label,
       marker: { color: CHART.primary },
+      ...barLabels(barYs, showLabels),
     },
     {
       x: data.line.map((p) => p.x),
-      y: data.line.map((p) => p.y),
+      y: lineYs,
       type: 'scatter',
-      mode: 'lines+markers',
+      mode: showLabels ? 'lines+markers+text' : 'lines+markers',
       name: data.line_label,
       yaxis: 'y2',
       line: { color: CHART.series[2] },
+      ...lineLabels(lineYs.map(fmtLabel), CHART.series[2], showLabels),
     },
   ];
   const layout: Partial<Layout> = {
-    ...BASE_LAYOUT,
+    ...labelsLayout(BASE_LAYOUT, showLabels),
     showlegend: true,
     legend: { orientation: 'h' },
     yaxis: { title: { text: 'Кол-во операций' } },
@@ -462,17 +567,21 @@ function OperationsDynamics({
 
 function EventsPerCaseHistogram({
   data,
+  showLabels = false,
 }: {
   data: { data: { x: number; y: number }[]; x_label: string; y_label: string };
+  showLabels?: boolean;
 }) {
+  const ys = data.data.map((p) => p.y);
   const trace = {
     x: data.data.map((p) => p.x),
-    y: data.data.map((p) => p.y),
+    y: ys,
     type: 'bar',
     marker: { color: CHART.series[3] },
+    ...barLabels(ys, showLabels),
   };
   const layout: Partial<Layout> = {
-    ...BASE_LAYOUT,
+    ...labelsLayout(BASE_LAYOUT, showLabels),
     xaxis: { title: { text: data.x_label }, tickmode: 'linear' },
     yaxis: { title: { text: data.y_label } },
   };
@@ -491,6 +600,7 @@ function EventsPerCaseHistogram({
 
 function CaseFlow({
   data,
+  showLabels = false,
 }: {
   data: {
     inflow: XYPoint[];
@@ -498,31 +608,39 @@ function CaseFlow({
     inflow_label: string;
     outflow_label: string;
   };
+  showLabels?: boolean;
 }) {
+  const inYs = data.inflow.map((p) => p.y);
+  const outYs = data.outflow.map((p) => p.y);
+  const mode = showLabels ? 'lines+text' : 'lines';
   const traces = [
     {
       x: data.inflow.map((p) => p.x),
-      y: data.inflow.map((p) => p.y),
+      y: inYs,
       type: 'scatter',
-      mode: 'lines',
+      mode,
       name: data.inflow_label,
       fill: 'tozeroy',
       line: { color: CHART.primary },
       fillcolor: CHART.fill(CHART.primary, 0.2),
+      ...lineLabels(inYs.map(fmtLabel), CHART.primary, showLabels),
     },
     {
       x: data.outflow.map((p) => p.x),
-      y: data.outflow.map((p) => p.y),
+      y: outYs,
       type: 'scatter',
-      mode: 'lines',
+      mode,
       name: data.outflow_label,
       fill: 'tozeroy',
       line: { color: CHART.danger },
       fillcolor: CHART.fill(CHART.danger, 0.2),
+      // Завершённые обычно ≤ поступивших: подписи под линией, чтобы не
+      // накладывались на подписи верхней кривой.
+      ...lineLabels(outYs.map(fmtLabel), CHART.danger, showLabels, 'bottom center'),
     },
   ];
   const layout: Partial<Layout> = {
-    ...BASE_LAYOUT,
+    ...labelsLayout(BASE_LAYOUT, showLabels),
     showlegend: true,
     legend: { orientation: 'h' },
   };
@@ -735,8 +853,21 @@ interface CdfPoint {
   y: number;
 }
 
+/** Подписи CDF: «12,5%» только в точках, где кривая впервые достигает
+ * очередного десятка процентов (10, 20, … 100). Точек бывает до ~500 —
+ * подпись у каждой слилась бы в сплошную полосу. */
+function cdfLabels(ys: number[]): string[] {
+  let nextStep = 10;
+  return ys.map((y) => {
+    if (y + 1e-9 < nextStep) return '';
+    while (nextStep <= y + 1e-9) nextStep += 10;
+    return `${y.toFixed(1)}%`;
+  });
+}
+
 function CaseDurationCdf({
   data,
+  showLabels = false,
 }: {
   data: {
     points: CdfPoint[];
@@ -745,23 +876,28 @@ function CaseDurationCdf({
     x_label: string;
     y_label: string;
   };
+  showLabels?: boolean;
 }) {
   if (!data.points || data.points.length === 0) {
     return <Empty description="Нет данных для построения" />;
   }
   const xs = data.points.map((p) => p.x);
+  const ys = data.points.map((p) => p.y);
   const trace = {
     x: xs,
-    y: data.points.map((p) => p.y),
+    y: ys,
     type: 'scatter',
-    mode: 'lines',
+    mode: showLabels ? 'lines+text' : 'lines',
     line: { color: CHART.primary, shape: 'hv' },
     customdata: xs.map((v) => formatDuration(v)),
     hovertemplate: '%{y:.1f}% ≤ %{customdata}<extra></extra>',
+    // Слева сверху от точки: кривая растёт вправо-вверх, там пусто, и
+    // подпись «100.0%» у правого края не обрезается.
+    ...lineLabels(cdfLabels(ys), CHART.primary, showLabels, 'top left'),
   };
   const xTicks = durationTicks(Math.max(1, ...xs));
   const layout: Partial<Layout> = {
-    ...BASE_LAYOUT,
+    ...labelsLayout(BASE_LAYOUT, showLabels),
     yaxis: { title: { text: data.y_label }, range: [0, 100] },
     xaxis: {
       title: { text: 'Длительность' },
@@ -811,6 +947,7 @@ function CaseDurationCdf({
 
 function DurationBottleneckHeatmap({
   data,
+  showLabels = false,
 }: {
   data: {
     cells: {
@@ -826,6 +963,7 @@ function DurationBottleneckHeatmap({
     x_label: string;
     y_label: string;
   };
+  showLabels?: boolean;
 }) {
   if (!data.cells || data.cells.length === 0) {
     return <Empty description="Нет данных для построения" />;
@@ -837,7 +975,7 @@ function DurationBottleneckHeatmap({
   const xs = data.x_categories;
   const lookup = new Map(data.cells.map((c) => [`${c.x}|${c.y}`, c]));
   const z = ys.map((y) => xs.map((x) => lookup.get(`${x}|${y}`)?.value ?? null));
-  const text = ys.map((y) =>
+  const hovertext = ys.map((y) =>
     xs.map((x) => {
       const c = lookup.get(`${x}|${y}`);
       return c == null
@@ -846,6 +984,15 @@ function DurationBottleneckHeatmap({
             `<br>среднее: ${formatDuration(c.mean)}<br>событий: ${c.n}`;
     }),
   );
+  // Подпись ячейки — её значение (z), но не в сырых секундах, а как на шкале
+  // цвета: «2ч 15м». Подсказка живёт в hovertext, поэтому text свободен.
+  const labels = showLabels
+    ? {
+        text: z.map((row) => row.map((v) => (v == null ? '' : formatDuration(v)))),
+        texttemplate: '%{text}',
+        textfont: { size: LABEL_FONT_SIZE },
+      }
+    : {};
   // Шкала цвета в человекочитаемых единицах: 4 равномерные засечки.
   const vals = data.cells.map((c) => c.value);
   const mn = Math.min(...vals);
@@ -863,8 +1010,9 @@ function DurationBottleneckHeatmap({
               x: xs,
               y: ys,
               z,
-              text,
+              hovertext,
               hoverinfo: 'text',
+              ...labels,
               colorscale: SCALE_DURATION,
               colorbar: {
                 tickvals,
@@ -907,32 +1055,58 @@ interface SojournRow {
   n: number;
 }
 
-function SojournVsOwn({ data }: { data: { rows: SojournRow[] } }) {
+/** Подписи сегментов stacked-бара: длительность сегмента («2ч 15м») внутри
+ * него; нулевые сегменты без подписи. Не влезающий в узкий сегмент текст
+ * скрывается через layout.uniformtext (см. SojournVsOwn). */
+function segmentLabels(seconds: number[], show: boolean) {
+  return show
+    ? {
+        text: seconds.map((s) => (s > 0 ? formatDuration(s) : '')),
+        textposition: 'inside',
+        insidetextanchor: 'middle',
+        // Без поворота: в узком сегменте Plotly иначе ставит текст вертикально.
+        textangle: 0,
+        textfont: { size: LABEL_FONT_SIZE },
+      }
+    : {};
+}
+
+function SojournVsOwn({
+  data,
+  showLabels = false,
+}: {
+  data: { rows: SojournRow[] };
+  showLabels?: boolean;
+}) {
   if (!data.rows || data.rows.length === 0) {
     return <Empty description="Нет данных для построения" />;
   }
   const activities = data.rows.map((r) => r.activity);
+  const workSec = data.rows.map((r) => r.work_seconds);
+  const waitSec = data.rows.map((r) => r.wait_seconds);
   // Горизонтальная ориентация: операции по Y, длительность по X — при многих
   // операциях карточка растёт в высоту, имена не налезают.
   const work = {
     y: activities,
-    x: data.rows.map((r) => r.work_seconds),
+    x: workSec,
     name: 'Работа',
     type: 'bar',
     orientation: 'h',
     marker: { color: CHART.primary },
-    customdata: data.rows.map((r) => formatDuration(r.work_seconds)),
+    customdata: workSec.map((s) => formatDuration(s)),
     hovertemplate: '%{y}<br>Работа: %{customdata}<extra></extra>',
+    ...segmentLabels(workSec, showLabels),
   };
   const wait = {
     y: activities,
-    x: data.rows.map((r) => r.wait_seconds),
+    x: waitSec,
     name: 'Ожидание',
     type: 'bar',
     orientation: 'h',
     marker: { color: CHART.secondary },
-    customdata: data.rows.map((r) => formatDuration(r.wait_seconds)),
+    customdata: waitSec.map((s) => formatDuration(s)),
     hovertemplate: '%{y}<br>Ожидание: %{customdata}<extra></extra>',
+    ...segmentLabels(waitSec, showLabels),
   };
   const maxTotal = Math.max(
     1,
@@ -947,6 +1121,8 @@ function SojournVsOwn({ data }: { data: { rows: SojournRow[] } }) {
           ...BASE_LAYOUT,
           margin: { l: 200, r: 16, t: 16, b: 48 },
           barmode: 'stack',
+          // Подпись, которой пришлось бы ужаться мельче 9px, не рисуем.
+          ...(showLabels ? { uniformtext: { mode: 'hide' as const, minsize: 9 } } : {}),
           showlegend: true,
           legend: { orientation: 'h' },
           xaxis: {
@@ -974,9 +1150,12 @@ function SojournVsOwn({ data }: { data: { rows: SojournRow[] } }) {
 export function WidgetContent({
   type,
   data,
+  showLabels = false,
 }: {
   type: string;
   data: Record<string, unknown>;
+  /** Подписи значений на графиках (переключатель в шапке WidgetCard). */
+  showLabels?: boolean;
 }) {
   switch (type) {
     case 'kpi_card': {
@@ -984,21 +1163,21 @@ export function WidgetContent({
       return <div className="gpc-kpi" title={kpi.formatted}>{kpi.formatted}</div>;
     }
     case 'bar_chart':
-      return <BarOrLine data={data as never} mode="bar" />;
+      return <BarOrLine data={data as never} mode="bar" showLabels={showLabels} />;
     case 'line_chart':
-      return <BarOrLine data={data as never} mode="line" />;
+      return <BarOrLine data={data as never} mode="line" showLabels={showLabels} />;
     case 'monthly_dynamics':
-      return <MonthlyDynamics data={data as never} />;
+      return <MonthlyDynamics data={data as never} showLabels={showLabels} />;
     case 'operations_dynamics':
-      return <OperationsDynamics data={data as never} />;
+      return <OperationsDynamics data={data as never} showLabels={showLabels} />;
     case 'events_per_case_histogram':
-      return <EventsPerCaseHistogram data={data as never} />;
+      return <EventsPerCaseHistogram data={data as never} showLabels={showLabels} />;
     case 'case_flow_cumulative':
-      return <CaseFlow data={data as never} />;
+      return <CaseFlow data={data as never} showLabels={showLabels} />;
     case 'operations_summary_short':
       return <OperationsSummaryShort data={data as never} />;
     case 'heatmap':
-      return <Heatmap data={data as never} />;
+      return <Heatmap data={data as never} showLabels={showLabels} />;
     case 'rework_table':
       return <ReworkTable data={data as never} />;
     case 'resource_analysis_table':
@@ -1010,11 +1189,11 @@ export function WidgetContent({
     case 'operation_durations_boxplot':
       return <OperationDurationsBoxplot data={data as never} />;
     case 'case_duration_cdf':
-      return <CaseDurationCdf data={data as never} />;
+      return <CaseDurationCdf data={data as never} showLabels={showLabels} />;
     case 'duration_bottleneck_heatmap':
-      return <DurationBottleneckHeatmap data={data as never} />;
+      return <DurationBottleneckHeatmap data={data as never} showLabels={showLabels} />;
     case 'sojourn_vs_own':
-      return <SojournVsOwn data={data as never} />;
+      return <SojournVsOwn data={data as never} showLabels={showLabels} />;
     case 'process_graph': {
       const graph = data as { nodes: CytoscapeElement[]; edges: CytoscapeElement[] };
       return graph.nodes.length > 0 ? (

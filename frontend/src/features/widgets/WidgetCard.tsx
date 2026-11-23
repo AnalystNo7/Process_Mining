@@ -1,6 +1,7 @@
 import {
   DeleteOutlined,
   DragOutlined,
+  FontSizeOutlined,
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -13,6 +14,7 @@ import {
   Popover,
   Select,
   Spin,
+  Tooltip,
 } from 'antd';
 import { useEffect, useState } from 'react';
 
@@ -31,6 +33,22 @@ const DURATION_CONTROL_TYPES = new Set([
   'operation_durations_boxplot',
   'sojourn_vs_own',
   'duration_bottleneck_heatmap',
+]);
+
+// Графиковые виджеты (Plotly), у которых в шапке есть переключатель подписей
+// значений. Таблицы, KPI, граф процесса и боксплот (подписи там не информативны)
+// — без переключателя.
+const LABEL_TOGGLE_TYPES = new Set([
+  'bar_chart',
+  'line_chart',
+  'monthly_dynamics',
+  'operations_dynamics',
+  'events_per_case_histogram',
+  'case_flow_cumulative',
+  'heatmap',
+  'case_duration_cdf',
+  'duration_bottleneck_heatmap',
+  'sojourn_vs_own',
 ]);
 
 const TOP_N_OPTIONS = [10, 15, 20, 30, 50].map((value) => ({
@@ -81,6 +99,10 @@ export function WidgetCard({
       ? widget.config.sla_target_hours
       : 24;
   const [slaHours, setSlaHours] = useState<number>(defaultSlaHours);
+  // Подписи значений на графике: локальное состояние карточки (на сервер не
+  // сохраняется), по умолчанию скрыты.
+  const supportsLabels = LABEL_TOGGLE_TYPES.has(widget.widget_type);
+  const [showLabels, setShowLabels] = useState(false);
 
   const slaMutation = useMutation({
     mutationFn: (hours: number) =>
@@ -217,7 +239,7 @@ export function WidgetCard({
         },
       }}
       extra={
-        isCdf || hasControls || editing ? (
+        isCdf || hasControls || supportsLabels || editing ? (
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {isCdf ? (
               <span
@@ -274,6 +296,24 @@ export function WidgetCard({
                 ) : null}
               </>
             ) : null}
+            {supportsLabels ? (
+              <Tooltip title={showLabels ? 'Скрыть подписи значений' : 'Показать подписи значений'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<FontSizeOutlined />}
+                  aria-label="Подписи значений"
+                  aria-pressed={showLabels}
+                  // Клик по кнопке не должен запускать перетаскивание карточки.
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setShowLabels((v) => !v)}
+                  style={{
+                    color: showLabels ? 'var(--gpc-blue)' : 'var(--gpc-gray-400)',
+                    background: showLabels ? 'var(--gpc-sky-50)' : undefined,
+                  }}
+                />
+              </Tooltip>
+            ) : null}
             {editing ? (
               <Popconfirm
                 title="Удалить виджет?"
@@ -295,7 +335,7 @@ export function WidgetCard({
       ) : isError || !data ? (
         <Empty description="Не удалось загрузить данные" />
       ) : (
-        <WidgetContent type={widget.widget_type} data={data} />
+        <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
       )}
     </Card>
   );
