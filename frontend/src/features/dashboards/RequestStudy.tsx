@@ -19,7 +19,7 @@ import { useState } from 'react';
 import { apiClient } from '@/api/client';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Plot } from '@/components/Plot';
-import { DurationBreakdown } from '@/features/widgets/DurationBreakdown';
+import { DurationBreakdown } from '@/features/widgets/DurationBreakdownChart';
 import { durationData, DURATION_BREAKDOWN_TITLE, type DurationEvent } from '@/features/widgets/durationBreakdown';
 import { average, group, metrics, standardized, withTaskDuration, type Task } from './requestMetrics';
 

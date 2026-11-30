@@ -27,7 +27,7 @@ import {
   DURATION_ADAPTIVE_TYPES,
   durationGridRows,
 } from './durationLayout';
-import { DurationBreakdown } from './DurationBreakdown';
+import { DurationBreakdown } from './DurationBreakdownChart';
 import { isDurationBreakdownData } from './durationBreakdown';
 import { WidgetContent } from './WidgetContent';
 import { getWidgetHint } from './widgetHints';
