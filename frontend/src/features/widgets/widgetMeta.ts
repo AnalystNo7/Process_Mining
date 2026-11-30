@@ -1,5 +1,7 @@
 /** Метаданные типов виджетов для конструктора дашборда. */
 
+import { DURATION_BREAKDOWN_TITLE } from './durationBreakdown';
+
 export interface WidgetTypeOption {
   value: string;
   label: string;
@@ -29,6 +31,7 @@ export const WIDGET_TYPES: WidgetTypeOption[] = [
     value: 'duration_bottleneck_heatmap',
     label: 'Узкие места: длительность по операциям',
   },
+  { value: 'duration_breakdown', label: DURATION_BREAKDOWN_TITLE },
   { value: 'sojourn_vs_own', label: 'Работа и ожидание по операциям' },
 ];
 

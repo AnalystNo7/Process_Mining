@@ -113,14 +113,14 @@ def test_process_subtabs_have_default_widgets() -> None:
 
 def test_process_duration_has_combo() -> None:
     """T45 + комбо: на process.duration лежат 4 виджета длительности —
-    боксплот, CDF, теплокарта узких мест (ранжирование переключается меню),
+    боксплот, CDF, сравнение по подразделениям и сотрудникам,
     работа/ожидание."""
     duration = [w for w in _PROCESS_WIDGETS if w["tab"] == "process.duration"]
     types = {w["widget_type"] for w in duration}
     assert types == {
         "operation_durations_boxplot",
         "case_duration_cdf",
-        "duration_bottleneck_heatmap",
+        "duration_breakdown",
         "sojourn_vs_own",
     }
     # Боксплот сохраняет дефолты T45.
@@ -132,13 +132,9 @@ def test_process_duration_has_combo() -> None:
     # CDF имеет цель SLA по умолчанию.
     cdf = next(w for w in duration if w["widget_type"] == "case_duration_cdf")
     assert cdf["config"]["sla_target_hours"] == 24
-    # Одна теплокарта, дефолт — по длительности (частота — через меню в шапке).
-    heatmaps = [
-        w for w in duration if w["widget_type"] == "duration_bottleneck_heatmap"
-    ]
-    assert len(heatmaps) == 1
-    assert heatmaps[0]["config"]["sort_by"] == "duration"
-    assert heatmaps[0]["config"]["limit"] == 10
+    breakdowns = [w for w in duration if w["widget_type"] == "duration_breakdown"]
+    assert len(breakdowns) == 1
+    assert breakdowns[0]["grid_y"] == 12
 
 
 def test_default_widgets_count() -> None:

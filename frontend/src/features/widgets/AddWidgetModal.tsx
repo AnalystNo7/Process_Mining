@@ -25,6 +25,7 @@ const WIDE_TYPES = new Set([
   'operation_durations_boxplot',
   'case_duration_cdf',
   'duration_bottleneck_heatmap',
+  'duration_breakdown',
   'sojourn_vs_own',
 ]);
 
@@ -87,7 +88,7 @@ export function AddWidgetModal({
       config: buildConfig(values),
       tab: defaultTab,
       grid_width: values.widget_type === 'kpi_card' ? 3 : WIDE_TYPES.has(values.widget_type) ? 12 : 6,
-      grid_height: values.widget_type === 'kpi_card' ? 2 : 4,
+      grid_height: values.widget_type === 'kpi_card' ? 2 : values.widget_type === 'duration_breakdown' ? 7 : 4,
     });
   };
 

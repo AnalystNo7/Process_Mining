@@ -33,6 +33,7 @@ from app.domain.mining.variants import get_top_n_variants, get_variants_coverage
 from app.domain.mining.workday import WorkdayCalculator
 from app.domain.types import EventFilter
 from app.services import analytics_service
+from app.services.duration_breakdown_service import compute_duration_breakdown
 from app.tasks.compute_stats import build_stats
 
 
@@ -534,6 +535,7 @@ _HANDLERS = {
     "case_duration_cdf": _case_duration_cdf,
     "duration_bottleneck_heatmap": _duration_bottleneck_heatmap,
     "sojourn_vs_own": _sojourn_vs_own,
+    "duration_breakdown": compute_duration_breakdown,
 }
 
 
@@ -555,6 +557,10 @@ async def compute_widget_data(
         raise EntityNotFoundError("Виртуальный датасет не найден")
 
     handler = _HANDLERS.get(widget.widget_type)
+    if widget.widget_type == "duration_bottleneck_heatmap" and (overrides or {}).get(
+        "duration_breakdown"
+    ):
+        handler = compute_duration_breakdown
     if handler is None:
         raise BusinessRuleError(
             f"Виджет типа {widget.widget_type!r} пока не поддерживается"

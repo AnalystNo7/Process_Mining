@@ -18,6 +18,8 @@ import { useState } from 'react';
 
 import { apiClient } from '@/api/client';
 import { Plot } from '@/components/Plot';
+import { DurationBreakdown } from '@/features/widgets/DurationBreakdown';
+import { durationData, DURATION_BREAKDOWN_TITLE, type DurationEvent } from '@/features/widgets/durationBreakdown';
 import { average, group, metrics, standardized, type Task } from './requestMetrics';
 
 const duration = (seconds: number) => {
@@ -65,7 +67,7 @@ export function RequestStudy({
     queryKey: ['request-study', projectId, vdId],
     queryFn: async () =>
       (
-        await apiClient.get<Task[]>(
+        await apiClient.get<(Task & DurationEvent)[]>(
           `/projects/${projectId}/virtual-datasets/${vdId}/analytics/request-study`
         )
       ).data,
@@ -204,6 +206,9 @@ export function RequestStudy({
         Просрочено: {stats.late} · Вне рабочего окна: {stats.outside} · Отказы в исходной выгрузке:{' '}
         {Number(config.refused ?? 0)}
       </div>
+      <Card title={DURATION_BREAKDOWN_TITLE}>
+        <DurationBreakdown data={durationData(all, true)} events={rows} showActivityFilter={false} />
+      </Card>
       <Card title="Сроки по подразделениям">
         <Space>
           <Switch

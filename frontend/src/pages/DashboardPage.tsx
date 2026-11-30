@@ -25,6 +25,7 @@ import {
   DashboardTabs,
   DEFAULT_TAB_KEY,
 } from '@/features/dashboards/DashboardTabs';
+import { displayWidgets } from '@/features/dashboards/durationWidgets';
 import { AddWidgetModal } from '@/features/widgets/AddWidgetModal';
 import { OperationViewModeToggle } from '@/features/widgets/OperationViewModeToggle';
 import { OverviewFilterPanel } from '@/features/widgets/OverviewFilterPanel';
@@ -92,7 +93,10 @@ export function DashboardPage() {
     onError: (error) => notifyError(getErrorMessage(error)),
   });
 
-  const widgets = useMemo(() => dashboard?.widgets ?? [], [dashboard?.widgets]);
+  const widgets = useMemo(
+    () => dashboard ? displayWidgets(dashboard.widgets, dashboard.template_kind) : [],
+    [dashboard]
+  );
 
   const handleLayoutChange = (items: WidgetLayoutItem[]) => {
     if (!editing) return;

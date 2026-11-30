@@ -416,12 +416,20 @@ async def test_case_duration_cdf_sla_editable(
 async def test_duration_bottleneck_heatmap_widget_data(
     client, analyst_user, db_session, tmp_path
 ) -> None:
-    _, widgets = await _setup(
+    dashboard_id, _ = await _setup(
         client, analyst_user.headers, db_session, analyst_user.id, tmp_path
     )
-    heatmap = next(
-        w for w in widgets if w["widget_type"] == "duration_bottleneck_heatmap"
+    created = await client.post(
+        f"/api/v1/dashboards/{dashboard_id}/widgets",
+        headers=analyst_user.headers,
+        json={
+            "widget_type": "duration_bottleneck_heatmap",
+            "title": "Моя теплокарта",
+            "config": {"dimension": "department"},
+        },
     )
+    assert created.status_code == 201
+    heatmap = created.json()
     resp = await client.get(
         f"/api/v1/widgets/{heatmap['id']}/data", headers=analyst_user.headers
     )
@@ -432,6 +440,44 @@ async def test_duration_bottleneck_heatmap_widget_data(
     assert set(data["y_categories"]) <= {"Старт", "Согласование", "Конец"}
     assert data["x_label"] == "Департамент"
     assert data["y_label"] == "Операция"
+    projected = await client.get(
+        f"/api/v1/widgets/{heatmap['id']}/data",
+        params={"duration_breakdown": "true"},
+        headers=analyst_user.headers,
+    )
+    assert projected.status_code == 200
+    assert len(projected.json()["events"]) == 60
+
+
+async def test_duration_breakdown_widgets_keep_all_groups_under_filters(
+    client, analyst_user, db_session, tmp_path
+) -> None:
+    dashboard_id, widgets = await _setup(
+        client, analyst_user.headers, db_session, analyst_user.id, tmp_path
+    )
+    widget = next(w for w in widgets if w["widget_type"] == "duration_breakdown")
+    updated = await client.patch(
+        f"/api/v1/dashboards/{dashboard_id}",
+        headers=analyst_user.headers,
+        json={"global_filters": {"departments": ["Отдел0"]}},
+    )
+    assert updated.status_code == 200
+    resp = await client.get(
+        f"/api/v1/widgets/{widget['id']}/data", headers=analyst_user.headers
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["departments"] == ["Отдел0", "Отдел1"]
+    assert data["employees"] == ["User0", "User1", "User2"]
+    assert len(data["events"]) == 32
+    assert all(event["department"] == "Отдел0" for event in data["events"])
+    repeated = [
+        event for event in data["events"]
+        if event["case_id"] == "D0" and event["activity"] == "Согласование"
+    ]
+    assert len(repeated) == 2
+    assert len({event["started_at"] for event in repeated}) == 2
+    assert all(event["calendar_seconds"] == 3600 for event in repeated)
 
 
 async def test_sojourn_vs_own_widget_data(

@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,6 +54,7 @@ from app.schemas.cases import (
 )
 from app.schemas.sla import SLAComplianceResponse, SLAComplianceRow
 from app.services import analytics_service, case_service, virtual_dataset_service
+from app.services.duration_breakdown_service import duration_event
 
 router = APIRouter(
     prefix="/projects/{project_id}/virtual-datasets/{vd_id}/analytics",
@@ -547,14 +549,20 @@ async def request_study(
     vd_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
     _user: Annotated[User, Depends(get_current_user)],
-) -> list[dict[str, str | float | bool]]:
+) -> list[dict[str, str | float | bool | None]]:
     virtual = await _get_vd(db, project_id, vd_id)
     if virtual.config.get("study") != "requests":
         raise HTTPException(404, "Исследование обращений не найдено")
     df = await analytics_service.load_vd_dataframe(db, virtual)
+    calendar = WorkdayCalculator(timezone=ZoneInfo(virtual.config["timezone"]))
     return [
-        {"request": row.case_id, "process": row.activity, "employee": row.resource,
-         "department": row.department, "day": row.attributes["day"],
-         "seconds": row.attributes["seconds"], "late": row.attributes["late"]}
-        for row in df.itertuples()
+        {
+            **duration_event(row, row.activity, calendar, is_request=True),
+            "request": row.case_id,
+            "process": row.activity,
+            "day": row.attributes["day"],
+            "seconds": row.attributes["seconds"],
+            "late": row.attributes["late"],
+        }
+        for row in df.itertuples(index=False)
     ]

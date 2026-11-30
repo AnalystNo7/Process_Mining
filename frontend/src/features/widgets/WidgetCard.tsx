@@ -25,6 +25,8 @@ import {
   DURATION_ADAPTIVE_TYPES,
   durationGridRows,
 } from './durationLayout';
+import { DurationBreakdown } from './DurationBreakdown';
+import type { DurationBreakdownData } from './durationBreakdown';
 import { WidgetContent } from './WidgetContent';
 import { getWidgetHint } from './widgetHints';
 
@@ -89,6 +91,7 @@ export function WidgetCard({
 }) {
   const queryClient = useQueryClient();
   const hasControls = DURATION_CONTROL_TYPES.has(widget.widget_type);
+  const isBreakdown = widget.widget_type === 'duration_breakdown';
   const isHeatmap = widget.widget_type === 'duration_bottleneck_heatmap';
   // CDF длительности кейсов: цель SLA (часы) редактируется прямо в шапке
   // карточки и сохраняется в config виджета (линия SLA на графике следует
@@ -159,7 +162,7 @@ export function WidgetCard({
               sort_by: sortBy,
               ...(isHeatmap ? { stat, col_limit: colLimit } : {}),
             }
-          : undefined,
+          : isBreakdown ? { duration_breakdown: true } : undefined,
       ),
     // T43.1: при ошибке (таймаут, 500) не ретраим бесконечно — сразу
     // покажем Empty с сообщением, чтобы пользователь не сидел на <Spin />.
@@ -335,7 +338,9 @@ export function WidgetCard({
       ) : isError || !data ? (
         <Empty description="Не удалось загрузить данные" />
       ) : (
-        <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
+        isBreakdown
+          ? <DurationBreakdown data={data as unknown as DurationBreakdownData} />
+          : <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
       )}
     </Card>
   );

@@ -205,6 +205,7 @@ async def get_widget_data(
     sort_by: str | None = Query(default=None),
     stat: str | None = Query(default=None),
     col_limit: int | None = Query(default=None, ge=1, le=50),
+    duration_breakdown: bool = False,
     db: AsyncSession = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -220,6 +221,7 @@ async def get_widget_data(
         "sort_by": sort_by,
         "stat": stat,
         "col_limit": col_limit,
+        "duration_breakdown": duration_breakdown,
     }
     try:
         widget = await dashboard_service.get_widget(db, widget_id)
