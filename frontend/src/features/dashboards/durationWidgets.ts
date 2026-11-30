@@ -11,7 +11,7 @@ function isLegacy(widget: Widget) {
 }
 
 function matchesDefaults(widget: Widget, defaults: Record<string, readonly unknown[]>) {
-  return Object.entries(widget.config).every(([key, value]) => defaults[key]?.includes(value));
+  return Object.entries(widget.config ?? {}).every(([key, value]) => defaults[key]?.includes(value));
 }
 
 export function displayWidgets(widgets: Widget[], templateKind: string): Widget[] {
@@ -31,7 +31,7 @@ export function displayWidgets(widgets: Widget[], templateKind: string): Widget[
   const employee = legacy.filter(
     (widget) =>
       widget.title === 'Узкие места по исполнителю' &&
-      widget.config.dimension === 'resource' &&
+      widget.config?.dimension === 'resource' &&
       matchesDefaults(widget, { ...defaults, dimension: ['resource'], stat: ['median'] })
   );
   const pair =
@@ -44,7 +44,7 @@ export function displayWidgets(widgets: Widget[], templateKind: string): Widget[
         'Узкие места: топ-10 операций по длительности',
         'Узкие места: длительность по операциям',
       ].includes(widget.title) &&
-      widget.config.dimension === 'department' &&
+      widget.config?.dimension === 'department' &&
       matchesDefaults(widget, {
         activity_level: ['raw'],
         dimension: ['department'],

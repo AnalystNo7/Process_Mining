@@ -17,10 +17,11 @@ import dayjs from 'dayjs';
 import { useState } from 'react';
 
 import { apiClient } from '@/api/client';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Plot } from '@/components/Plot';
 import { DurationBreakdown } from '@/features/widgets/DurationBreakdown';
 import { durationData, DURATION_BREAKDOWN_TITLE, type DurationEvent } from '@/features/widgets/durationBreakdown';
-import { average, group, metrics, standardized, type Task } from './requestMetrics';
+import { average, group, metrics, standardized, withTaskDuration, type Task } from './requestMetrics';
 
 const duration = (seconds: number) => {
   if (!Number.isFinite(seconds)) return '—';
@@ -67,10 +68,10 @@ export function RequestStudy({
     queryKey: ['request-study', projectId, vdId],
     queryFn: async () =>
       (
-        await apiClient.get<(Task & DurationEvent)[]>(
+        await apiClient.get<(Task & Partial<DurationEvent>)[]>(
           `/projects/${projectId}/virtual-datasets/${vdId}/analytics/request-study`
         )
-      ).data,
+      ).data.map(withTaskDuration),
   });
   const [department, setDepartment] = useState<string>();
   const [employee, setEmployee] = useState<string>();
@@ -207,7 +208,9 @@ export function RequestStudy({
         {Number(config.refused ?? 0)}
       </div>
       <Card title={DURATION_BREAKDOWN_TITLE}>
-        <DurationBreakdown data={durationData(all, true)} events={rows} showActivityFilter={false} />
+        <ErrorBoundary fallback={<Alert type="error" message="Не удалось отобразить диаграмму длительности." />}>
+          <DurationBreakdown data={durationData(all, true)} events={rows} showActivityFilter={false} />
+        </ErrorBoundary>
       </Card>
       <Card title="Сроки по подразделениям">
         <Space>

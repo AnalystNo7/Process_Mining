@@ -1,3 +1,5 @@
+import type { DurationEvent } from '@/features/widgets/durationBreakdown';
+
 export interface Task {
   request: string;
   process: string;
@@ -6,6 +8,19 @@ export interface Task {
   day: string;
   seconds: number;
   late: boolean;
+}
+
+export function withTaskDuration(task: Task & Partial<DurationEvent>): Task & DurationEvent {
+  return {
+    ...task,
+    case_id: task.request,
+    activity: task.process,
+    task_id: task.task_id ?? null,
+    started_at: task.started_at ?? null,
+    finished_at: task.finished_at ?? null,
+    calendar_seconds: task.calendar_seconds ?? null,
+    working_seconds: task.seconds,
+  };
 }
 
 export function group<T>(rows: T[], key: (row: T) => string) {

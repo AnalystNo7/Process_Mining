@@ -63,9 +63,10 @@ export function DashboardPage() {
     [dashboard?.global_filters],
   );
 
-  const activeTab = selectedTab ?? (vd?.config.study === 'requests' || search.get('tab') === 'distribution'
+  const isRequestStudy = vd?.config?.study === 'requests';
+  const activeTab = selectedTab ?? (isRequestStudy || search.get('tab') === 'distribution'
     ? 'process.distribution' : DEFAULT_TAB_KEY);
-  const requestTab = activeTab === 'process.distribution' && vd?.config.study === 'requests';
+  const requestTab = activeTab === 'process.distribution' && isRequestStudy;
 
   const deleteWidgetMutation = useMutation({
     mutationFn: deleteWidget,
@@ -167,7 +168,7 @@ export function DashboardPage() {
               projectId={projectId}
               vdId={vdId}
               vdName={vdName}
-              study={vd?.config.study === 'requests' ? vd.config : undefined}
+              study={isRequestStudy ? vd.config : undefined}
               globalFilters={globalFilters}
               activityLevel={(vd?.config?.activity_level as string) ?? 'raw'}
             />

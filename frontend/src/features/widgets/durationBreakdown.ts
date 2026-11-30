@@ -6,9 +6,9 @@ export interface DurationEvent {
   activity: string;
   department: string | null;
   employee: string | null;
-  started_at: string;
-  finished_at: string;
-  calendar_seconds: number;
+  started_at: string | null;
+  finished_at: string | null;
+  calendar_seconds: number | null;
   working_seconds: number;
 }
 
@@ -17,6 +17,33 @@ export interface DurationBreakdownData {
   departments: (string | null)[];
   employees: (string | null)[];
   is_request: boolean;
+}
+
+export function isDurationBreakdownData(value: unknown): value is DurationBreakdownData {
+  if (typeof value !== 'object' || value === null) return false;
+  const { events, departments, employees, is_request } = value as Partial<DurationBreakdownData>;
+  const isName = (name: unknown) => typeof name === 'string' || name === null;
+  return (
+    typeof is_request === 'boolean' &&
+    Array.isArray(departments) &&
+    departments.every(isName) &&
+    Array.isArray(employees) &&
+    employees.every(isName) &&
+    Array.isArray(events) &&
+    events.every(
+      (event) =>
+        event != null &&
+        typeof event.case_id === 'string' &&
+        typeof event.activity === 'string' &&
+        isName(event.task_id) &&
+        isName(event.department) &&
+        isName(event.employee) &&
+        isName(event.started_at) &&
+        isName(event.finished_at) &&
+        Number.isFinite(event.working_seconds) &&
+        (Number.isFinite(event.calendar_seconds) || (is_request && event.calendar_seconds === null))
+    )
+  );
 }
 
 export function durationData(events: DurationEvent[], is_request: boolean): DurationBreakdownData {
@@ -42,8 +69,9 @@ export function summarizeDurations(
   const groups = new Map(names.map((name) => [name, { name, count: 0, total: 0 }]));
   for (const event of events) {
     const group = groups.get(event[dimension] || null);
-    if (group) {
-      group.total += event[mode];
+    const seconds = event[mode];
+    if (group && seconds !== null) {
+      group.total += seconds;
       group.count++;
     }
   }

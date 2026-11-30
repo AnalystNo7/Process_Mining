@@ -2,6 +2,7 @@ import { Empty, Tabs } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import GridLayout, { type Layout } from 'react-grid-layout';
 
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import type { EventFilter } from '@/api/analytics';
 import type { Widget, WidgetLayoutItem } from '@/api/dashboards';
 import { CasesTab } from '@/features/analytics/CasesTab';
@@ -86,7 +87,11 @@ export function DashboardTabs({
     // T42: «Стандартные метрики» — кастомный компонент с 3 таблицами
     // предрассчитанных показателей (cached_stats + operations + распределение).
     if (tabKey === 'process.distribution' && study) {
-      return <RequestStudy key={vdId} projectId={projectId} vdId={vdId} config={study} />;
+      return (
+        <ErrorBoundary key={vdId} fallback={<Empty description="Не удалось отобразить исследование" />}>
+          <RequestStudy projectId={projectId} vdId={vdId} config={study} />
+        </ErrorBoundary>
+      );
     }
     if (tabKey === 'standard_metrics') {
       return (

@@ -146,8 +146,8 @@ function ScrollableColumns({
   );
 }
 
-function localDate(iso: string) {
-  return iso.slice(0, 19).replace('T', ' ');
+function localDate(iso: string | null) {
+  return iso?.slice(0, 19).replace('T', ' ') ?? '—';
 }
 
 export function DurationBreakdown({
@@ -184,32 +184,41 @@ export function DurationBreakdown({
     () =>
       selected
         ? filtered
-            .filter((event) => (event[dimension] || null) === selected.name)
-            .sort((a, b) => (detailOrder === 'desc' ? b[mode] - a[mode] : a[mode] - b[mode]))
+            .flatMap((event) => {
+              const seconds = event[mode];
+              return (event[dimension] || null) === selected.name && seconds !== null
+                ? [{ event, seconds }]
+                : [];
+            })
+            .sort((a, b) =>
+              detailOrder === 'desc' ? b.seconds - a.seconds : a.seconds - b.seconds
+            )
         : [],
     [selected, filtered, dimension, detailOrder, mode]
   );
   const label = mode === 'working_seconds' ? 'Рабочее время' : 'Календарное время';
   const itemName = data.is_request ? 'Задачи' : 'Операции';
   const columns: Column[] = selected
-    ? details.map((event) => ({
+    ? details.map(({ event, seconds }) => ({
         name: event.task_id ?? `${event.case_id} · ${event.activity}`,
-        seconds: event[mode],
+        seconds,
         description: () => (
           <>
             <div>{event.task_id ? `Задача № ${event.task_id}` : event.activity}</div>
             <div>
-              {event.task_id ? 'Обращение' : 'Экземпляр'} {event.case_id}
+              {data.is_request ? 'Обращение' : 'Экземпляр'} {event.case_id}
             </div>
             {event.task_id && <div>{event.activity}</div>}
             <div>
               {event.department ?? 'Подразделение не указано'} ·{' '}
               {event.employee ?? 'Сотрудник не указан'}
             </div>
-            <div>
-              {localDate(event.started_at)} — {localDate(event.finished_at)}
-            </div>
-            <strong>{durationLabel(event[mode])}</strong>
+            {(event.started_at || event.finished_at) && (
+              <div>
+                {localDate(event.started_at)} — {localDate(event.finished_at)}
+              </div>
+            )}
+            <strong>{durationLabel(seconds)}</strong>
           </>
         ),
       }))

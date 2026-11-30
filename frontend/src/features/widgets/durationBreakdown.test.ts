@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { durationData, summarizeDurations, type DurationEvent } from './durationBreakdown';
+import {
+  durationData,
+  isDurationBreakdownData,
+  summarizeDurations,
+  type DurationEvent,
+} from './durationBreakdown';
 
 function event(department: string, activity: string, seconds: number): DurationEvent {
   return {
@@ -55,4 +60,11 @@ describe('Сравнение длительности', () => {
       { name: 'C', seconds: null, count: 0 },
     ]);
   });
+});
+
+it('отличает ответ теплокарты старого API от данных новой диаграммы', () => {
+  expect(isDurationBreakdownData({ cells: [], x_categories: [], y_categories: [] })).toBe(false);
+  const current = durationData([event('A', 'Операция', 30)], false);
+  expect(isDurationBreakdownData(current)).toBe(true);
+  expect(isDurationBreakdownData({ ...current, events: [null] })).toBe(false);
 });

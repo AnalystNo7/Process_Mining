@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Alert,
   Button,
   Card,
   Empty,
@@ -19,6 +20,7 @@ import {
 import { useEffect, useState } from 'react';
 
 import { getWidgetData, updateWidget, type Widget } from '@/api/dashboards';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { getErrorMessage, notifyError } from '@/lib/notify';
 
 import {
@@ -26,7 +28,7 @@ import {
   durationGridRows,
 } from './durationLayout';
 import { DurationBreakdown } from './DurationBreakdown';
-import type { DurationBreakdownData } from './durationBreakdown';
+import { isDurationBreakdownData } from './durationBreakdown';
 import { WidgetContent } from './WidgetContent';
 import { getWidgetHint } from './widgetHints';
 
@@ -152,7 +154,7 @@ export function WidgetCard({
           isHeatmap ? stat : null,
           isHeatmap ? colLimit : null,
         ]
-      : ['widget-data', widget.id],
+      : isBreakdown ? ['widget-data', widget.id, 'duration-breakdown'] : ['widget-data', widget.id],
     queryFn: () =>
       getWidgetData(
         widget.id,
@@ -338,9 +340,23 @@ export function WidgetCard({
       ) : isError || !data ? (
         <Empty description="Не удалось загрузить данные" />
       ) : (
-        isBreakdown
-          ? <DurationBreakdown data={data as unknown as DurationBreakdownData} />
-          : <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
+        <ErrorBoundary fallback={<Empty description="Не удалось отобразить виджет" />}>
+          {isBreakdown ? (
+            isDurationBreakdownData(data) ? (
+              <DurationBreakdown data={data} />
+            ) : (
+              <>
+                <Alert type="info" message="Для просмотра отдельных операций обновите API." />
+                {Array.isArray(data.cells) && Array.isArray(data.x_categories) &&
+                  Array.isArray(data.y_categories) && (
+                    <WidgetContent type="duration_bottleneck_heatmap" data={data} />
+                  )}
+              </>
+            )
+          ) : (
+            <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
+          )}
+        </ErrorBoundary>
       )}
     </Card>
   );
