@@ -731,15 +731,57 @@ interface BoxplotTrace {
   max: number;
 }
 
+type BoxRowSize = 'compact' | 'normal' | 'large';
+
 function OperationDurationsBoxplot({
-  data,
+  data, rowSize,
 }: {
+  rowSize: BoxRowSize;
   data: { traces: BoxplotTrace[] };
 }) {
   const [windowRange, setWindowRange] = useState<[number, number] | null>(null);
+  const [plotWidth, setPlotWidth] = useState(600);
   const [listOpen, setListOpen] = useState(false);
   if (!data.traces || data.traces.length === 0) {
     return <Empty description="Нет данных для построения" />;
+  }
+  const fullEnd = data.traces.reduce((end, tr) => Math.max(end, tr.max), 1);
+  const whisker = data.traces.reduce((end, tr) => {
+    const fence = tr.q3 + 1.5 * (tr.q3 - tr.q1);
+    return tr.y.reduce((upper, value) => value <= fence ? Math.max(upper, value) : upper, end);
+  }, 0);
+  const typicalEnd = Math.min(fullEnd, Math.max(1, whisker * 1.05));
+  const [left, right] = windowRange && windowRange[1] <= fullEnd
+    ? windowRange : [0, typicalEnd];
+  const boxHeight = { compact: 16, normal: 26, large: 40 }[rowSize];
+  const spacing = 8;
+  const gapInSeconds = spacing * (right - left) / plotWidth;
+  const centers: number[] = [];
+  const outX: number[] = [];
+  const outY: number[] = [];
+  const outText: string[] = [];
+  let rowsHeight = 0;
+  for (const tr of data.traces) {
+    const fence = 1.5 * (tr.q3 - tr.q1);
+    const values = tr.y.filter(v => v >= left && v <= right &&
+      (v < tr.q1 - fence || v > tr.q3 + fence)).sort((a, b) => a - b);
+    // Each lane can be reused once the previous marker is a diameter away.
+    const laneEnds: number[] = [];
+    const lanes = values.map(value => {
+      let lane = laneEnds.findIndex(end => value - end >= gapInSeconds);
+      if (lane < 0) lane = laneEnds.length;
+      laneEnds[lane] = value;
+      return lane;
+    });
+    const height = Math.max(boxHeight + 18, laneEnds.length * spacing + 12);
+    const center = rowsHeight + height / 2;
+    centers.push(center);
+    rowsHeight += height;
+    values.forEach((value, i) => {
+      outX.push(value);
+      outY.push(center + (lanes[i] - (laneEnds.length - 1) / 2) * spacing);
+      outText.push(formatDuration(value));
+    });
   }
   // T45: один Plotly box-trace на операцию. boxmean: true рисует пунктирную
   // линию среднего поверх медианы — позволяет видеть скос распределения.
@@ -748,10 +790,12 @@ function OperationDurationsBoxplot({
   // Вместо них — два scatter-слоя ниже с подсказками в д/ч/м/с.
   // Горизонтальная ориентация: операции по оси Y, длительность по X — при
   // многих операциях карточка растёт в высоту, имена не налезают.
-  const boxTraces = data.traces.map((tr) => ({
+  const boxTraces = data.traces.map((tr, index) => ({
     type: 'box',
     name: tr.name,
     x: tr.y,
+    y0: centers[index],
+    width: boxHeight,
     orientation: 'h',
     boxmean: true,
     boxpoints: false,
@@ -764,7 +808,8 @@ function OperationDurationsBoxplot({
     type: 'scatter',
     mode: 'markers',
     x: data.traces.map((tr) => tr.median),
-    y: data.traces.map((tr) => tr.name),
+    y: centers,
+    text: data.traces.map(tr => tr.name),
     marker: { color: CHART.primary, size: 12, symbol: 'line-ns-open' },
     customdata: data.traces.map((tr) => [
       formatDuration(tr.median),
@@ -776,49 +821,23 @@ function OperationDurationsBoxplot({
       tr.n,
     ]),
     hovertemplate:
-      '%{y}<br>медиана: %{customdata[0]}<br>среднее: %{customdata[1]}' +
+      '%{text}<br>медиана: %{customdata[0]}<br>среднее: %{customdata[1]}' +
       '<br>Q1–Q3: %{customdata[2]} – %{customdata[3]}' +
       '<br>мин–макс: %{customdata[4]} – %{customdata[5]}' +
       '<br>событий: %{customdata[6]}<extra></extra>',
     showlegend: false,
   };
-  // Слой выбросов: точки за оградой [q1−1.5·IQR, q3+1.5·IQR], hover в д/ч/м/с.
-  // Горизонтально: x = значение, y = имя операции.
-  const outX: number[] = [];
-  const outY: string[] = [];
-  const outText: string[] = [];
-  data.traces.forEach((tr) => {
-    const iqr = tr.q3 - tr.q1;
-    const lo = tr.q1 - 1.5 * iqr;
-    const hi = tr.q3 + 1.5 * iqr;
-    tr.y.forEach((v) => {
-      if (v < lo || v > hi) {
-        outX.push(v);
-        outY.push(tr.name);
-        outText.push(formatDuration(v));
-      }
-    });
-  });
   const outlierTrace = {
     type: 'scatter',
     mode: 'markers',
     x: outX,
     y: outY,
-    marker: { color: CHART.fill(CHART.primary, 0.45), size: 5 },
+    marker: { color: CHART.primary, size: 7, line: { width: 1, color: "#fff" } },
     customdata: outText,
     hovertemplate: 'выброс: %{customdata}<extra></extra>',
     showlegend: false,
   };
   const traces = [...boxTraces, summaryTrace, outlierTrace];
-  const names = data.traces.map((tr) => tr.name);
-  const fullEnd = data.traces.reduce((end, tr) => Math.max(end, tr.max), 1);
-  const whisker = data.traces.reduce((end, tr) => {
-    const fence = tr.q3 + 1.5 * (tr.q3 - tr.q1);
-    return tr.y.reduce((upper, value) => value <= fence ? Math.max(upper, value) : upper, end);
-  }, 0);
-  const typicalEnd = Math.min(fullEnd, Math.max(1, whisker * 1.05));
-  const [left, right] = windowRange && windowRange[1] <= fullEnd
-    ? windowRange : [0, typicalEnd];
   const outside = data.traces.flatMap((tr) => tr.y
     .filter((value) => value > typicalEnd)
     .map((value, index) => ({ key: JSON.stringify([tr.name, index]), name: tr.name, value })))
@@ -832,12 +851,13 @@ function OperationDurationsBoxplot({
     ...BASE_LAYOUT,
     margin: { l: 200, r: 16, t: 16, b: 48 },
     showlegend: false,
+    dragmode: 'zoom',
     // Ось длительности — снизу (X); операции — слева (Y).
     xaxis: {
       title: { text: 'Длительность' },
       tickmode: 'array',
       range: [left, right],
-      fixedrange: true,
+      fixedrange: false,
       tickvals,
       ticktext: tickvals.map((value) => formatDuration(value)),
     },
@@ -845,7 +865,10 @@ function OperationDurationsBoxplot({
     // обрезается, чтобы длинные названия помещались.
     yaxis: {
       tickmode: 'array',
-      tickvals: names,
+      tickvals: centers,
+      type: 'linear',
+      range: [0, rowsHeight],
+      fixedrange: true,
       ticktext: labels,
       automargin: true,
     },
@@ -861,13 +884,20 @@ function OperationDurationsBoxplot({
         </Button>
       </Space>
       <TallPlotBox
-      height={durationPlotHeight('operation_durations_boxplot', names.length)}
+      height={rowsHeight + 64}
     >
       <Plot
         data={traces as Data[]}
         layout={layout}
         style={PLOT_STYLE}
-        config={PLOT_CONFIG}
+        config={{ ...PLOT_CONFIG, doubleClick: false }}
+        onInitialized={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
+        onUpdate={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
+        onRelayout={(event) => {
+          const lo = Math.max(0, Number(event['xaxis.range[0]']));
+          const hi = Math.min(fullEnd, Number(event['xaxis.range[1]']));
+          if (hi > lo) setWindowRange([lo, hi]);
+        }}
         useResizeHandler
       />
       </TallPlotBox>
@@ -1195,11 +1225,13 @@ export function WidgetContent({
   type,
   data,
   showLabels = false,
+  rowSize = 'normal',
 }: {
   type: string;
   data: Record<string, unknown>;
   /** Подписи значений на графиках (переключатель в шапке WidgetCard). */
   showLabels?: boolean;
+  rowSize?: BoxRowSize;
 }) {
   switch (type) {
     case 'kpi_card': {
@@ -1231,7 +1263,7 @@ export function WidgetContent({
     case 'top_paths_graph':
       return <TopPaths data={data as never} />;
     case 'operation_durations_boxplot':
-      return <OperationDurationsBoxplot data={data as never} />;
+      return <OperationDurationsBoxplot rowSize={rowSize} data={data as never} />;
     case 'case_duration_cdf':
       return <CaseDurationCdf data={data as never} showLabels={showLabels} />;
     case 'duration_bottleneck_heatmap':

@@ -109,6 +109,16 @@ export function WidgetCard({
   const supportsLabels = LABEL_TOGGLE_TYPES.has(widget.widget_type);
   const [showLabels, setShowLabels] = useState(false);
 
+  const rowSize = widget.config.row_size === 'compact' || widget.config.row_size === 'large'
+    ? widget.config.row_size : 'normal';
+  const rowSizeMutation = useMutation({
+    mutationFn: (size: string) => updateWidget(widget.id, {
+      config: { ...widget.config, row_size: size },
+    }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['dashboard', widget.dashboard_id] }),
+    onError: (error) => notifyError(getErrorMessage(error)),
+  });
+
   const slaMutation = useMutation({
     mutationFn: (hours: number) =>
       updateWidget(widget.id, {
@@ -281,6 +291,16 @@ export function WidgetCard({
                   options={SORT_BY_OPTIONS}
                   style={{ width: 150 }}
                 />
+                {widget.widget_type === 'operation_durations_boxplot' && (
+                  <Select size="small" aria-label="Высота строк" title="Высота строк"
+                    value={rowSize} disabled={rowSizeMutation.isPending}
+                    onChange={(size) => rowSizeMutation.mutate(size)}
+                    options={[
+                      { value: 'compact', label: 'Компактно' },
+                      { value: 'normal', label: 'Обычно' },
+                      { value: 'large', label: 'Крупно' },
+                    ]} />
+                )}
                 {isHeatmap ? (
                   <>
                     <Select
@@ -354,7 +374,7 @@ export function WidgetCard({
               </>
             )
           ) : (
-            <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} />
+            <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} rowSize={rowSize} />
           )}
         </ErrorBoundary>
       )}
