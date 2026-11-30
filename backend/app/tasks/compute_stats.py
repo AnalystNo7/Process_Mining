@@ -100,7 +100,7 @@ async def _recompute_case_paths(db: Any, vd_id: int, df: pd.DataFrame) -> None:
         )
 
 
-async def compute_and_store_stats(db: Any, vd_id: int) -> None:
+async def compute_and_store_stats(db: Any, vd_id: int, *, commit: bool = True) -> None:
     """Загружает событийный лог виртуального датасета, считает KPI,
     сохраняет их в virtual_datasets.cached_stats и пересчитывает
     кэш вариантов процесса в core.case_paths (T46)."""
@@ -117,7 +117,8 @@ async def compute_and_store_stats(db: Any, vd_id: int) -> None:
 
     virtual.cached_stats = build_stats(df)
     await _recompute_case_paths(db, vd_id, df)
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
 async def _run(vd_id: int) -> None:

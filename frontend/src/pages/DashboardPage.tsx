@@ -7,7 +7,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Spin, Space } from 'antd';
 import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -39,7 +39,8 @@ export function DashboardPage() {
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [activeTab, setActiveTab] = useState<string>(DEFAULT_TAB_KEY);
+  const [search] = useSearchParams();
+  const [selectedTab, setActiveTab] = useState<string>();
 
   const { data: dashboard, isLoading } = useQuery({
     queryKey: ['dashboard', dashboardId],
@@ -60,6 +61,10 @@ export function DashboardPage() {
     () => (dashboard?.global_filters ?? {}) as EventFilter,
     [dashboard?.global_filters],
   );
+
+  const activeTab = selectedTab ?? (vd?.config.study === 'requests' || search.get('tab') === 'distribution'
+    ? 'process.distribution' : DEFAULT_TAB_KEY);
+  const requestTab = activeTab === 'process.distribution' && vd?.config.study === 'requests';
 
   const deleteWidgetMutation = useMutation({
     mutationFn: deleteWidget,
@@ -108,7 +113,7 @@ export function DashboardPage() {
           <h1>{dashboard?.name ?? 'Дашборд'}</h1>
         </div>
         <div className="page-head-actions">
-          <Space>
+          {!requestTab && <Space>
             {Number.isFinite(projectId) && Number.isFinite(vdId) ? (
               <OperationViewModeToggle
                 projectId={projectId}
@@ -132,7 +137,7 @@ export function DashboardPage() {
             >
               Добавить виджет
             </Button>
-          </Space>
+          </Space>}
         </div>
       </div>
 
@@ -142,11 +147,11 @@ export function DashboardPage() {
         </div>
       ) : (
         <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-          <OverviewFilterPanel
+          {!requestTab && <OverviewFilterPanel
             dashboard={dashboard}
             onApply={updateFiltersMutation.mutate}
             isApplying={updateFiltersMutation.isPending}
-          />
+          />}
           <div style={{ flex: 1, minWidth: 0 }}>
             <DashboardTabs
               widgets={widgets}
@@ -158,6 +163,7 @@ export function DashboardPage() {
               projectId={projectId}
               vdId={vdId}
               vdName={vdName}
+              study={vd?.config.study === 'requests' ? vd.config : undefined}
               globalFilters={globalFilters}
               activityLevel={(vd?.config?.activity_level as string) ?? 'raw'}
             />

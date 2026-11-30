@@ -13,9 +13,18 @@ async def _run_upload(dataset_id: int) -> None:
         dataset = await db.get(PhysicalDataset, dataset_id)
         if dataset is None:
             return
-        await physical_dataset_service.process_upload(
-            db, dataset, Path(dataset.storage_path)
-        )
+        study = dataset.column_mapping.get("study") == "requests"
+        try:
+            await physical_dataset_service.process_upload(db, dataset, Path(dataset.storage_path))
+        except Exception:
+            if study:
+                await db.rollback()
+                await db.refresh(dataset, with_for_update=True)
+                if dataset.status != "ready":
+                    dataset.status = "failed"
+                    dataset.error_message = "Не удалось построить исследование обращений"
+                    await db.commit()
+            raise
 
 
 @celery_app.task(name="upload_dataset")  # type: ignore[untyped-decorator]

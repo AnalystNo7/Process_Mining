@@ -67,6 +67,27 @@ async def create_virtual_dataset(
             f"Физический датасет {payload.physical_dataset_id} не найден в проекте"
         )
 
+    # Настройки исследования принадлежат импорту, включая часовой пояс исходных дат.
+    config = dict(payload.config)
+    if config.get("study") == "requests":
+        config.pop("study")
+    if physical.column_mapping.get("study") == "requests":
+        config.update(study="requests", timezone=physical.column_mapping["timezone"],
+                      refused=physical.health_report.get("refused", 0))
+    payload = payload.model_copy(update={"config": config})
+    virtual, _ = await prepare_virtual_dataset(db, project_id, payload, actor, request)
+    await db.commit()
+    await db.refresh(virtual)
+    from app.tasks.compute_stats import compute_virtual_dataset_stats
+
+    compute_virtual_dataset_stats.delay(virtual.id)
+    return virtual
+
+
+async def prepare_virtual_dataset(
+    db: AsyncSession, project_id: int, payload: VirtualDatasetCreate, actor: User,
+    request: Request | None = None,
+) -> tuple[VirtualDataset, int]:
     role_mapping = await role_mapping_service.get_current_mapping(db, project_id)
 
     virtual = VirtualDataset(
@@ -88,18 +109,12 @@ async def create_virtual_dataset(
     db.add(virtual)
     await db.flush()
     # Дашборд «Обзор процесса» с предустановленными виджетами (T25).
-    await dashboard_service.create_default_dashboard(db, virtual, actor)
+    dashboard = await dashboard_service.create_default_dashboard(db, virtual, actor)
     await audit_service.log_event(
         db, actor, "virtual_dataset.create", "virtual_dataset", virtual.id,
         request=request, metadata={"name": virtual.name},
     )
-    await db.commit()
-    await db.refresh(virtual)
-    # Фоновый расчёт cached_stats (задача T16).
-    from app.tasks.compute_stats import compute_virtual_dataset_stats
-
-    compute_virtual_dataset_stats.delay(virtual.id)
-    return virtual
+    return virtual, dashboard.id
 
 
 async def get_virtual_dataset(

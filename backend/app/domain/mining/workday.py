@@ -17,9 +17,9 @@ WORK_HOURS_PER_DAY = 8.0
 class WorkdayCalculator:
     """Календарь РФ: рабочие/выходные/праздничные дни, расчёт рабочего времени."""
 
-    def __init__(self) -> None:
+    def __init__(self, timezone: ZoneInfo = _MSK) -> None:
         self.cal: Any = Russia()
-        self.tz = _MSK
+        self.tz = timezone
         # Кэш проверки рабочего дня — расчёт SLA перебирает много дат.
         self._working_day_cache: dict[date, bool] = {}
 
@@ -30,7 +30,7 @@ class WorkdayCalculator:
             self._working_day_cache[day] = cached
         return cached
 
-    def _to_msk(self, value: datetime) -> datetime:
+    def _to_local(self, value: datetime) -> datetime:
         if value.tzinfo is None:
             return value.replace(tzinfo=self.tz)
         return value.astimezone(self.tz)
@@ -43,9 +43,9 @@ class WorkdayCalculator:
         work_day_end: time = _WORK_DAY_END,
     ) -> float:
         """Рабочее время (сек) между двумя моментами: только рабочие дни РФ,
-        только часы work_day_start..work_day_end. Время приводится к МСК."""
-        start = self._to_msk(start)
-        end = self._to_msk(end)
+        только часы work_day_start..work_day_end. Время приводится к часовому поясу календаря."""
+        start = self._to_local(start)
+        end = self._to_local(end)
         if end <= start:
             return 0.0
 

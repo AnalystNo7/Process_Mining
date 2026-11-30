@@ -75,7 +75,7 @@ class PostgresEventLogRepository:
             attributes=row.attributes or {},
         )
 
-    async def bulk_insert(self, dataset_id: int, df: pd.DataFrame) -> int:
+    async def bulk_insert(self, dataset_id: int, df: pd.DataFrame, *, commit: bool = True) -> int:
         records = [
             {
                 "physical_dataset_id": dataset_id,
@@ -95,7 +95,8 @@ class PostgresEventLogRepository:
             if chunk:
                 await self.session.execute(insert(EventLog), chunk)
                 inserted += len(chunk)
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
         return inserted
 
     async def delete_by_dataset(self, dataset_id: int) -> None:

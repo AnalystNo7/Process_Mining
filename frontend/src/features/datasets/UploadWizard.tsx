@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { InboxOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -38,6 +39,14 @@ const LOGICAL_FIELDS: { key: string; label: string; required: boolean }[] = [
   { key: 'department', label: 'Подразделение', required: false },
 ];
 
+const TASK_FIELDS = [
+  ['case_id', 'ИД обращения'], ['activity', 'Наименование процесса'],
+  ['task_id', 'Номер задачи'], ['resource', 'Сотрудник регистратор'],
+  ['department', 'Подразделение регистратор'], ['process_status', 'Статус процесса'],
+  ['timestamp_start', 'Дата создания задачи'], ['timestamp_end', 'Дата выполнения задачи'],
+  ['deadline', 'Срок выполнения'],
+].map(([key, label]) => ({ key, label, required: true }));
+
 interface RawRowRecord {
   __row: number;
   cells: string[];
@@ -58,6 +67,8 @@ interface UploadWizardProps {
 export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
   const queryClient = useQueryClient();
   const [form] = Form.useForm<MappingFormValues>();
+  const [requests, setRequests] = useState(false);
+  const [timezone, setTimezone] = useState('Europe/Samara');
   const [step, setStep] = useState(0);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [datasetId, setDatasetId] = useState<number | null>(null);
@@ -82,6 +93,20 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
     });
   };
 
+  const selectMode = (data: PreviewResponse, enabled: boolean) => {
+    setRequests(enabled);
+    if (enabled) {
+      const columns = new Set(data.columns.map((col) => col.name));
+      form.setFieldsValue({ mapping: Object.fromEntries(TASK_FIELDS.map(({ key, label }) =>
+        [key, columns.has(label) ? label : undefined])) });
+    } else {
+      applySuggestedMapping(data.suggested_mapping);
+    }
+  };
+
+  const detectMode = (data: PreviewResponse) =>
+    selectMode(data, TASK_FIELDS.every(({ label }) => data.columns.some((col) => col.name === label)));
+
   const previewMutation = useMutation({
     mutationFn: (file: File) => previewDataset(projectId, file),
     onSuccess: (data, file) => {
@@ -90,7 +115,8 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
         name: file.name.replace(/\.xlsx$/i, ''),
         save_as_template: false,
       });
-      applySuggestedMapping(data.suggested_mapping);
+      setTimezone('Europe/Samara');
+      detectMode(data);
       setStep(1);
     },
     onError: (error) => notifyError(getErrorMessage(error, 'Не удалось прочитать файл')),
@@ -104,7 +130,7 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
       }),
     onSuccess: (data) => {
       setPreview(data);
-      applySuggestedMapping(data.suggested_mapping);
+      detectMode(data);
     },
     onError: (error) =>
       notifyError(getErrorMessage(error, 'Не удалось перечитать файл')),
@@ -113,7 +139,8 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
   const createMutation = useMutation({
     mutationFn: (values: MappingFormValues) => {
       const mapping: Record<string, string> = {};
-      for (const [field, column] of Object.entries(values.mapping)) {
+      for (const { key: field } of requests ? TASK_FIELDS : LOGICAL_FIELDS) {
+        const column = values.mapping[field];
         if (column) {
           mapping[field] = column;
         }
@@ -121,7 +148,7 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
       return createDataset(projectId, {
         name: values.name,
         preview_token: preview?.preview_token ?? '',
-        column_mapping: mapping,
+        column_mapping: requests ? { ...mapping, study: 'requests', timezone } : mapping,
         header_row: preview?.header_row ?? 0,
         sheet_name: preview?.sheet_name ?? null,
         save_as_template: values.save_as_template,
@@ -148,6 +175,7 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
   useEffect(() => {
     if (dataset && isTerminalStatus(dataset.status)) {
       void queryClient.invalidateQueries({ queryKey: ['datasets', projectId] });
+      void queryClient.invalidateQueries({ queryKey: ['virtual-datasets', projectId] });
     }
   }, [dataset, projectId, queryClient]);
 
@@ -179,7 +207,7 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
           loading={createMutation.isPending}
           onClick={() => form.submit()}
         >
-          Загрузить
+          {requests ? 'Загрузить и построить исследование' : 'Загрузить'}
         </Button>,
       ];
     }
@@ -355,7 +383,19 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
             >
               <Input maxLength={255} />
             </Form.Item>
-            {LOGICAL_FIELDS.map((field) => (
+            <Form.Item label="Тип исследования">
+              <Select value={requests ? 'requests' : 'standard'} onChange={(mode) => selectMode(preview, mode === 'requests')}
+                options={[{ value: 'standard', label: 'Журнал бизнес-процесса' },
+                  { value: 'requests', label: 'Обработка обращений' }]} />
+            </Form.Item>
+            {requests && <Form.Item label="Часовой пояс времени в Excel"
+              extra="09:00–18:00 по местному времени в рабочие дни РФ. Отказы исключаются.">
+              <Select value={timezone} onChange={setTimezone} options={[
+                { value: 'Europe/Samara', label: 'Самара · МСК+1' },
+                { value: 'Europe/Moscow', label: 'Москва · МСК' },
+              ]} />
+            </Form.Item>}
+            {(requests ? TASK_FIELDS : LOGICAL_FIELDS).map((field) => (
               <Form.Item
                 key={field.key}
                 name={['mapping', field.key]}
@@ -392,6 +432,11 @@ export function UploadWizard({ projectId, open, onClose }: UploadWizardProps) {
             <Result
               status="success"
               title="Датасет загружен"
+              extra={typeof dataset.health_report.study_id === 'number' && (
+                <Link to={`/projects/${projectId}/virtual-datasets/${dataset.health_report.study_id}/dashboards/${dataset.health_report.dashboard_id}?tab=distribution`}>
+                  Открыть исследование обращений
+                </Link>
+              )}
               subTitle={
                 <Space direction="vertical" size={0}>
                   <span>Событий: {dataset.total_events}</span>

@@ -8,6 +8,7 @@ import { CasesTab } from '@/features/analytics/CasesTab';
 import { DatasetTab } from '@/features/analytics/DatasetTab';
 import { ProcessGraphTab } from '@/features/analytics/ProcessGraphTab';
 import { StandardMetricsTab } from '@/features/analytics/StandardMetricsTab';
+import { RequestStudy } from './RequestStudy';
 import { WidgetCard } from '@/features/widgets/WidgetCard';
 
 import {
@@ -33,6 +34,7 @@ interface DashboardTabsProps {
   projectId: number;
   vdId: number;
   vdName: string;
+  study?: Record<string, unknown>;
   globalFilters?: EventFilter;
   /** Глобальный режим операций датасета (raw|role) — для embedded ProcessGraphTab. */
   activityLevel?: string;
@@ -57,6 +59,7 @@ export function DashboardTabs({
   vdId,
   vdName,
   globalFilters,
+  study,
   activityLevel,
 }: DashboardTabsProps) {
   // Берём корень активного ключа (`details.cases` → `details`); если ключ —
@@ -82,6 +85,9 @@ export function DashboardTabs({
   const renderSubtabContent = (tabKey: string) => {
     // T42: «Стандартные метрики» — кастомный компонент с 3 таблицами
     // предрассчитанных показателей (cached_stats + operations + распределение).
+    if (tabKey === 'process.distribution' && study) {
+      return <RequestStudy key={vdId} projectId={projectId} vdId={vdId} config={study} />;
+    }
     if (tabKey === 'standard_metrics') {
       return (
         <StandardMetricsTab

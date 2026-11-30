@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -539,3 +539,22 @@ async def resources(
             for _, row in workload.head(limit).iterrows()
         ]
     )
+
+
+@router.get("/request-study")
+async def request_study(
+    project_id: int,
+    vd_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _user: Annotated[User, Depends(get_current_user)],
+) -> list[dict[str, str | float | bool]]:
+    virtual = await _get_vd(db, project_id, vd_id)
+    if virtual.config.get("study") != "requests":
+        raise HTTPException(404, "Исследование обращений не найдено")
+    df = await analytics_service.load_vd_dataframe(db, virtual)
+    return [
+        {"request": row.case_id, "process": row.activity, "employee": row.resource,
+         "department": row.department, "day": row.attributes["day"],
+         "seconds": row.attributes["seconds"], "late": row.attributes["late"]}
+        for row in df.itertuples()
+    ]

@@ -17,12 +17,14 @@ from app.db.models.users import User
 from app.db.repositories.event_log import PostgresEventLogRepository
 from app.domain.mining.health import health_check
 from app.domain.mining.loading import load_event_log, validate_event_log
+from app.domain.mining.request_study import load_tasks
 from app.schemas.physical_datasets import (
     ColumnInfo,
     PhysicalDatasetCreate,
     PreviewResponse,
     SheetInfo,
 )
+from app.schemas.virtual_datasets import VirtualDatasetCreate
 from app.services import audit_service, role_mapping_service
 
 # Эвристика авто-сопоставления колонок файла стандартным полям.
@@ -240,14 +242,22 @@ async def process_upload(
 
     Дедупликация НЕ применяется — продакшн-метрики должны совпадать с эталоном
     (expected_metrics.json вычислен на недедуплицированном логе)."""
-    dataset.status = "validating"
-    await db.commit()
+    study = dataset.column_mapping.get("study") == "requests"
+    if study:
+        await db.refresh(dataset, with_for_update=True)
+        if dataset.status == "ready":
+            return
+    else:
+        dataset.status = "validating"
+        await db.commit()
+    refused = 0
 
     try:
         sheet = dataset.sheet_name if dataset.sheet_name is not None else 0
-        df = load_event_log(
-            file_path, dataset.column_mapping, dataset.header_row, sheet
-        )
+        if study:
+            df, refused = load_tasks(file_path, dataset.column_mapping, dataset.header_row, sheet)
+        else:
+            df = load_event_log(file_path, dataset.column_mapping, dataset.header_row, sheet)
     except Exception as exc:  # noqa: BLE001 — любая ошибка парсинга → failed
         dataset.status = "failed"
         dataset.error_message = f"Ошибка чтения файла: {exc}"
@@ -262,7 +272,7 @@ async def process_upload(
         return
 
     repo = PostgresEventLogRepository(db)
-    await repo.bulk_insert(dataset.id, df)
+    await repo.bulk_insert(dataset.id, df, commit=not study)
 
     dataset.total_events = int(len(df))
     dataset.total_cases = int(df["case_id"].nunique())
@@ -282,6 +292,20 @@ async def process_upload(
         db, dataset.project_id, departments
     )
 
+    if study:
+        from app.services.virtual_dataset_service import prepare_virtual_dataset
+        from app.tasks.compute_stats import compute_and_store_stats
+
+        actor = await db.get(User, dataset.uploaded_by)
+        if actor is None:
+            raise EntityNotFoundError("Пользователь загрузки не найден")
+        payload = VirtualDatasetCreate(name=dataset.name, physical_dataset_id=dataset.id,
+            config={"study": "requests", "timezone": dataset.column_mapping["timezone"],
+                    "refused": refused})
+        virtual, dashboard_id = await prepare_virtual_dataset(db, dataset.project_id, payload, actor)
+        dataset.health_report = {**dataset.health_report, "refused": refused, "study_id": virtual.id,
+                                 "dashboard_id": dashboard_id}
+        await compute_and_store_stats(db, virtual.id, commit=False)
     dataset.status = "ready"
     await db.commit()
 
