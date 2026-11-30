@@ -1,4 +1,5 @@
-import { Empty, Table, Typography, type TableColumnsType } from 'antd';
+import { useState } from 'react';
+import { Button, Empty, Modal, Slider, Space, Table, Typography, type TableColumnsType } from 'antd';
 import type { Data, Layout } from 'plotly.js';
 
 import type { CytoscapeElement } from '@/api/analytics';
@@ -735,6 +736,8 @@ function OperationDurationsBoxplot({
 }: {
   data: { traces: BoxplotTrace[] };
 }) {
+  const [windowRange, setWindowRange] = useState<[number, number] | null>(null);
+  const [listOpen, setListOpen] = useState(false);
   if (!data.traces || data.traces.length === 0) {
     return <Empty description="Нет данных для построения" />;
   }
@@ -808,11 +811,23 @@ function OperationDurationsBoxplot({
   };
   const traces = [...boxTraces, summaryTrace, outlierTrace];
   const names = data.traces.map((tr) => tr.name);
-  const maxVal = Math.max(
-    1,
-    ...data.traces.flatMap((tr) => (tr.y.length ? tr.y : [0])),
-  );
-  const xTicks = durationTicks(maxVal);
+  const fullEnd = data.traces.reduce((end, tr) => Math.max(end, tr.max), 1);
+  const whisker = data.traces.reduce((end, tr) => {
+    const fence = tr.q3 + 1.5 * (tr.q3 - tr.q1);
+    return tr.y.reduce((upper, value) => value <= fence ? Math.max(upper, value) : upper, end);
+  }, 0);
+  const typicalEnd = Math.min(fullEnd, Math.max(1, whisker * 1.05));
+  const [left, right] = windowRange && windowRange[1] <= fullEnd
+    ? windowRange : [0, typicalEnd];
+  const outside = data.traces.flatMap((tr) => tr.y
+    .filter((value) => value > typicalEnd)
+    .map((value, index) => ({ key: JSON.stringify([tr.name, index]), name: tr.name, value })))
+    .sort((a, b) => b.value - a.value);
+  const labels = data.traces.map((tr) => {
+    const count = tr.y.reduce((n, value) => n + Number(value > right), 0);
+    return truncateLabel(tr.name, 28) + (count ? `  (+${count} →)` : '');
+  });
+  const tickvals = durationTicks(right - left).tickvals.map((value) => left + value);
   const layout: Partial<Layout> = {
     ...BASE_LAYOUT,
     margin: { l: 200, r: 16, t: 16, b: 48 },
@@ -821,20 +836,31 @@ function OperationDurationsBoxplot({
     xaxis: {
       title: { text: 'Длительность' },
       tickmode: 'array',
-      tickvals: xTicks.tickvals,
-      ticktext: xTicks.ticktext,
+      range: [left, right],
+      fixedrange: true,
+      tickvals,
+      ticktext: tickvals.map((value) => formatDuration(value)),
     },
     // Полное имя операции остаётся в name (видно в hover), подпись слева
     // обрезается, чтобы длинные названия помещались.
     yaxis: {
       tickmode: 'array',
       tickvals: names,
-      ticktext: names.map((n) => truncateLabel(n, 28)),
+      ticktext: labels,
       automargin: true,
     },
   };
   return (
-    <TallPlotBox
+    <>
+      <Space wrap size="small" style={{ paddingInline: 8 }}>
+        <Button size="small" type={left === 0 && right === typicalEnd ? 'primary' : 'default'}
+          onClick={() => setWindowRange(null)}>Типичный диапазон</Button>
+        <Button size="small" onClick={() => setWindowRange([0, fullEnd])}>Весь диапазон</Button>
+        <Button size="small" disabled={!outside.length} onClick={() => setListOpen(true)}>
+          За границей типичного диапазона: {outside.length}
+        </Button>
+      </Space>
+      <TallPlotBox
       height={durationPlotHeight('operation_durations_boxplot', names.length)}
     >
       <Plot
@@ -844,7 +870,25 @@ function OperationDurationsBoxplot({
         config={PLOT_CONFIG}
         useResizeHandler
       />
-    </TallPlotBox>
+      </TallPlotBox>
+      {fullEnd > typicalEnd && (
+        <div style={{ padding: '0 20px 8px' }}>
+          <Typography.Text type="secondary">Окно просмотра: {formatDuration(left)} – {formatDuration(right)} из {formatDuration(fullEnd)}</Typography.Text>
+          <Slider range={{ draggableTrack: true }} min={0} max={fullEnd}
+            step={Math.min(1, typicalEnd / 100)} value={[left, right]}
+            tooltip={{ formatter: (value) => formatDuration(value ?? 0) }}
+            onChange={([lo, hi]: number[]) => { if (hi > lo) setWindowRange([lo, hi]); }} />
+        </div>
+      )}
+      <Modal open={listOpen} onCancel={() => setListOpen(false)} footer={null}
+        title={`Длительности свыше ${formatDuration(typicalEnd)} · ${outside.length}`}>
+        <Table size="small" dataSource={outside} pagination={TABLE_PAGINATION_BIG}
+          columns={[
+            { title: 'Операция', dataIndex: 'name' },
+            { title: 'Длительность', dataIndex: 'value', render: (v: number) => formatDuration(v) },
+          ]} />
+      </Modal>
+    </>
   );
 }
 
