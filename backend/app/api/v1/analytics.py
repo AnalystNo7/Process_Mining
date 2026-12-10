@@ -1,5 +1,4 @@
-from typing import Annotated, Literal
-from zoneinfo import ZoneInfo
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,8 +55,8 @@ from app.schemas.cases import (
     RawEventRow,
 )
 from app.schemas.sla import SLAComplianceResponse, SLAComplianceRow
-from app.services import analytics_service, case_service, virtual_dataset_service
-from app.services.duration_breakdown_service import duration_event
+from app.schemas.request_study import StudySummaryQuery, StudyTasksQuery
+from app.services import analytics_service, case_service, request_study_service, virtual_dataset_service
 
 router = APIRouter(
     prefix="/projects/{project_id}/virtual-datasets/{vd_id}/analytics",
@@ -543,26 +542,32 @@ async def resources(
     )
 
 
+async def _request_study_dataset(db: AsyncSession, project_id: int, vd_id: int) -> VirtualDataset:
+    virtual = await _get_vd(db, project_id, vd_id)
+    if virtual.config.get("study") != "requests":
+        raise HTTPException(404, "Исследование обращений не найдено")
+    return virtual
+
+
 @router.get("/request-study")
 async def request_study(
     project_id: int,
     vd_id: int,
+    filters: Annotated[StudySummaryQuery, Query()],
     db: Annotated[AsyncSession, Depends(get_db)],
     _user: Annotated[User, Depends(get_current_user)],
-) -> list[dict[str, str | float | bool | None]]:
-    virtual = await _get_vd(db, project_id, vd_id)
-    if virtual.config.get("study") != "requests":
-        raise HTTPException(404, "Исследование обращений не найдено")
-    df = await analytics_service.load_vd_dataframe(db, virtual)
-    calendar = WorkdayCalculator(timezone=ZoneInfo(virtual.config["timezone"]))
-    return [
-        {
-            **duration_event(row, row.activity, calendar, is_request=True),
-            "request": row.case_id,
-            "process": row.activity,
-            "day": row.attributes["day"],
-            "seconds": row.attributes["seconds"],
-            "late": row.attributes["late"],
-        }
-        for row in df.itertuples(index=False)
-    ]
+) -> dict[str, Any]:
+    virtual = await _request_study_dataset(db, project_id, vd_id)
+    return await request_study_service.compute_summary(db, virtual, filters)
+
+
+@router.get("/request-study/tasks")
+async def request_study_tasks(
+    project_id: int,
+    vd_id: int,
+    filters: Annotated[StudyTasksQuery, Query()],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any]:
+    virtual = await _request_study_dataset(db, project_id, vd_id)
+    return await request_study_service.list_tasks(db, virtual, filters)

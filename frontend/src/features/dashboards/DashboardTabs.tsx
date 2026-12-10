@@ -97,9 +97,18 @@ export function DashboardTabs({
     // T42: «Стандартные метрики» — кастомный компонент с 3 таблицами
     // предрассчитанных показателей (cached_stats + operations + распределение).
     if (tabKey === 'process.distribution' && study) {
+      const range = globalFilters?.case_start_range;
+      const period = globalFilters?.period === 'all' ? 'all'
+        : range && globalFilters?.period !== 'latest_week' ? 'custom' : 'latest_week';
       return (
         <ErrorBoundary key={vdId} fallback={<Empty description="Не удалось отобразить исследование" />}>
-          <RequestStudy projectId={projectId} vdId={vdId} config={study} />
+          <RequestStudy
+            projectId={projectId}
+            vdId={vdId}
+            config={study}
+            initialPeriod={period}
+            initialDates={range ? [range.from, range.to] : undefined}
+          />
         </ErrorBoundary>
       );
     }

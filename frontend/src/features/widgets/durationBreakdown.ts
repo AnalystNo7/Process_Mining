@@ -56,13 +56,29 @@ export function durationData(events: DurationEvent[], is_request: boolean): Dura
 }
 
 type TimeMode = 'working_seconds' | 'calendar_seconds';
-type Dimension = 'department' | 'employee';
+export type DurationDimension = 'department' | 'employee';
 export type DurationOrder = 'desc' | 'asc';
+
+export interface DurationGroup {
+  name: string | null;
+  count: number;
+  seconds: number | null;
+}
+
+export function sortDurationGroups(groups: DurationGroup[], order: DurationOrder) {
+  return [...groups].sort((a, b) => {
+    if (a.seconds == null || b.seconds == null) {
+      return Number(a.seconds == null) - Number(b.seconds == null);
+    }
+    const difference = order === 'desc' ? b.seconds - a.seconds : a.seconds - b.seconds;
+    return difference || (a.name ?? '').localeCompare(b.name ?? '', 'ru');
+  });
+}
 
 export function summarizeDurations(
   events: DurationEvent[],
   names: (string | null)[],
-  dimension: Dimension,
+  dimension: DurationDimension,
   mode: TimeMode,
   order: DurationOrder
 ) {
@@ -75,13 +91,7 @@ export function summarizeDurations(
       group.count++;
     }
   }
-  return [...groups.values()]
-    .map(({ name, count, total }) => ({ name, count, seconds: count ? total / count : null }))
-    .sort((a, b) => {
-      if (a.seconds == null || b.seconds == null) {
-        return Number(a.seconds == null) - Number(b.seconds == null);
-      }
-      const difference = order === 'desc' ? b.seconds - a.seconds : a.seconds - b.seconds;
-      return difference || (a.name ?? '').localeCompare(b.name ?? '', 'ru');
-    });
+  return sortDurationGroups([...groups.values()].map(({ name, count, total }) => ({
+    name, count, seconds: count ? total / count : null,
+  })), order);
 }

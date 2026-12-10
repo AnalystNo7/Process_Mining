@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.annotations import router as annotations_router
@@ -21,6 +22,7 @@ from app.core.logging import configure_logging
 configure_logging(settings)
 
 app = FastAPI(title="Process Mining API", version="0.1.0")
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 
 if settings.CORS_ORIGINS:
     app.add_middleware(

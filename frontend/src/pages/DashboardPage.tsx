@@ -48,7 +48,7 @@ export function DashboardPage() {
     queryFn: () => getDashboard(dashboardId),
   });
 
-  const { data: vd } = useQuery({
+  const { data: vd, isLoading: isDatasetLoading } = useQuery({
     queryKey: ['vd', vdId],
     queryFn: () => getVirtualDataset(projectId, vdId),
     enabled: Number.isFinite(projectId) && Number.isFinite(vdId),
@@ -145,7 +145,7 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {isLoading ? (
+      {isLoading || (activeTab === 'process.distribution' && isDatasetLoading) ? (
         <div style={{ textAlign: 'center', padding: 48 }}>
           <Spin size="large" />
         </div>

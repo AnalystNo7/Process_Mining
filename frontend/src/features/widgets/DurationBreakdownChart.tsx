@@ -1,11 +1,16 @@
-import { Button, Empty, Segmented, Select, Space, Tooltip } from 'antd';
+import { skipToken, useQuery } from '@tanstack/react-query';
+import { Alert, Button, Empty, Pagination, Segmented, Select, Space, Spin, Tooltip } from 'antd';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { formatDuration } from '@/lib/format';
 
 import {
   summarizeDurations,
+  sortDurationGroups,
   type DurationBreakdownData,
+  type DurationDimension,
+  type DurationEvent,
+  type DurationGroup,
   type DurationOrder,
 } from './durationBreakdown';
 import './durationBreakdown.css';
@@ -150,23 +155,58 @@ function localDate(iso: string | null) {
   return iso?.slice(0, 19).replace('T', ' ') ?? '—';
 }
 
+export interface DurationGroupSelection {
+  dimension: DurationDimension;
+  name: string | null;
+}
+
+export interface DurationDetailsPage {
+  items: DurationEvent[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+interface RemoteDurations {
+  scope: readonly unknown[];
+  groups: Record<DurationDimension, DurationGroup[]>;
+  selected?: DurationGroupSelection;
+  onSelect: (group?: DurationGroupSelection) => void;
+  loadPage: (group: DurationGroupSelection, order: DurationOrder, page: number, signal: AbortSignal) => Promise<DurationDetailsPage>;
+}
+
 export function DurationBreakdown({
   data,
   events = data.events,
   showActivityFilter = true,
+  remote,
 }: {
   data: DurationBreakdownData;
   events?: DurationBreakdownData['events'];
   showActivityFilter?: boolean;
+  remote?: RemoteDurations;
 }) {
-  const [dimension, setDimension] = useState<'department' | 'employee'>('department');
+  const [grouping, setDimension] = useState<DurationDimension>('department');
   const [mode, setMode] = useState<'working_seconds' | 'calendar_seconds'>(
     data.is_request ? 'working_seconds' : 'calendar_seconds'
   );
   const [activity, setActivity] = useState<string>();
-  const [selected, setSelected] = useState<{ name: string | null }>();
+  const [localSelection, setLocalSelection] = useState<DurationGroupSelection>();
+  const selected = remote ? remote.selected : localSelection;
+  const setSelected = remote?.onSelect ?? setLocalSelection;
+  const dimension = selected?.dimension ?? grouping;
   const [summaryOrder, setSummaryOrder] = useState<DurationOrder>('desc');
   const [detailOrder, setDetailOrder] = useState<DurationOrder>('desc');
+  const detailKey = JSON.stringify([remote?.scope, selected, detailOrder]);
+  const [paging, setPaging] = useState({ key: '', page: 1 });
+  const page = paging.key === detailKey ? paging.page : 1;
+  const remoteDetails = useQuery({
+    queryKey: ['duration-details', remote?.scope, selected, detailOrder, page],
+    queryFn: remote && selected
+      ? ({ signal }) => remote.loadPage(selected, detailOrder, page, signal)
+      : skipToken,
+    staleTime: 30_000,
+  });
   const overviewLeft = useRef(0);
   const overviewStart = useRef(0);
   const activities = useMemo(
@@ -180,7 +220,7 @@ export function DurationBreakdown({
     [events, chosenActivity]
   );
   const names = dimension === 'department' ? data.departments : data.employees;
-  const details = useMemo(
+  const localDetails = useMemo(
     () =>
       selected
         ? filtered
@@ -196,6 +236,15 @@ export function DurationBreakdown({
         : [],
     [selected, filtered, dimension, detailOrder, mode]
   );
+  const details = remote
+    ? (remoteDetails.data?.items ?? []).map((event) => ({ event, seconds: event.working_seconds }))
+    : localDetails;
+  const remoteGroups = remote?.groups[dimension];
+  const summary = useMemo(() => {
+    if (selected) return [];
+    return remoteGroups ? sortDurationGroups(remoteGroups, summaryOrder)
+      : summarizeDurations(filtered, names, dimension, mode, summaryOrder);
+  }, [selected, remoteGroups, filtered, names, dimension, mode, summaryOrder]);
   const label = mode === 'working_seconds' ? 'Рабочее время' : 'Календарное время';
   const itemName = data.is_request ? 'Задачи' : 'Операции';
   const columns: Column[] = selected
@@ -222,7 +271,7 @@ export function DurationBreakdown({
           </>
         ),
       }))
-    : summarizeDurations(filtered, names, dimension, mode, summaryOrder).map(
+    : summary.map(
         ({ name, count, seconds }) => ({
           name: name ?? 'Не указано',
           seconds,
@@ -242,7 +291,7 @@ export function DurationBreakdown({
           open: () => {
             if (!count) return;
             setDetailOrder('desc');
-            setSelected({ name });
+            setSelected({ dimension, name });
           },
         })
       );
@@ -325,10 +374,12 @@ export function DurationBreakdown({
             ← К сравнению
           </Button>
           <strong>
-            {selected.name ?? 'Не указано'} · {itemName.toLowerCase()} {details.length}
+            {selected.name ?? 'Не указано'} · {itemName.toLowerCase()} {remote ? remoteDetails.data?.total ?? '…' : details.length}
           </strong>
         </Space>
       )}
+      {selected && remote && remoteDetails.isLoading ? <Spin /> :
+       selected && remote && remoteDetails.isError ? <Alert type="error" message="Не удалось загрузить задачи" /> :
       <ScrollableColumns
         key={JSON.stringify([
           dimension,
@@ -336,6 +387,7 @@ export function DurationBreakdown({
           chosenActivity,
           selected,
           selected ? detailOrder : summaryOrder,
+          page,
         ])}
         columns={columns}
         countLabel={itemName}
@@ -348,7 +400,17 @@ export function DurationBreakdown({
               }
         }
         axisLabel={selected ? label : `Среднее · ${label.toLowerCase()}`}
-      />
+      />}
+      {selected && remoteDetails.data && remoteDetails.data.total > remoteDetails.data.page_size && (
+        <Pagination
+          aria-label="Страницы задач"
+          current={page}
+          pageSize={remoteDetails.data.page_size}
+          total={remoteDetails.data.total}
+          showSizeChanger={false}
+          onChange={(next) => setPaging({ key: detailKey, page: next })}
+        />
+      )}
     </div>
   );
 }
