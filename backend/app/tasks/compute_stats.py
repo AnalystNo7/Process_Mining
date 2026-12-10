@@ -16,7 +16,6 @@ from app.domain.mining.role_mapping import apply_role_mapping
 from app.domain.mining.variants import (
     compute_mean_occurrence_pct,
     compute_path_hash,
-    compute_variability_pct,
     get_case_traces,
 )
 
@@ -36,6 +35,8 @@ def build_stats(df: pd.DataFrame, activity_col: str = "activity") -> dict[str, A
     case_duration = compute_case_duration(df)
     comparison = compute_duration_comparison(df)
     has_rows = len(df) > 0
+    traces = get_case_traces(df, activity_col)
+    unique_traces = int(traces.nunique())
     first_case_started_at: str | None = None
     last_case_started_at: str | None = None
     if has_rows:
@@ -66,10 +67,8 @@ def build_stats(df: pd.DataFrame, activity_col: str = "activity") -> dict[str, A
         "cases_with_rework": comparison["n_cases_with_rework"],
         "cases_without_rework": comparison["n_cases_without_rework"],
         "global_rework_pct": compute_global_rework_pct(df, activity_col),
-        "unique_traces": (
-            int(get_case_traces(df, activity_col).nunique()) if has_rows else 0
-        ),
-        "variability_pct": compute_variability_pct(df, activity_col),
+        "unique_traces": unique_traces,
+        "variability_pct": round(unique_traces / len(traces) * 100, 2) if len(traces) else 0.0,
         "mean_occurrence_pct": compute_mean_occurrence_pct(df, activity_col),
         "computed_at": datetime.now(timezone.utc).isoformat(),
     }

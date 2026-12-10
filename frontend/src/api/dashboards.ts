@@ -21,6 +21,7 @@ export interface Dashboard {
   name: string;
   description: string | null;
   global_filters: Record<string, unknown>;
+  effective_filters?: Record<string, unknown>;
   applied_slice_id: number | null;
   layout: unknown[];
   template_kind: string;
@@ -139,7 +140,8 @@ export async function updateDashboardLayout(
 
 export async function getWidgetData(
   widgetId: number,
-  params?: { limit?: number; sort_by?: string; stat?: string; col_limit?: number; duration_breakdown?: boolean },
+  params?: { limit?: number; sort_by?: string; stat?: string; col_limit?: number; duration_breakdown?: boolean; use_dashboard_period?: boolean },
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   // T43.1: явный таймаут 30 сек — чтобы зависший виджет не держал
   // <Spin /> бесконечно (на крупных DFG раньше уходило в timeout
@@ -147,7 +149,14 @@ export async function getWidgetData(
   // params — временные переопределения (топ-N, ранжирование) из меню виджета.
   const { data } = await apiClient.get<Record<string, unknown>>(
     `/widgets/${widgetId}/data`,
-    { timeout: 30_000, params },
+    { timeout: 30_000, params, signal },
+  );
+  return data;
+}
+
+export async function getOverviewData(dashboardId: number, signal?: AbortSignal) {
+  const { data } = await apiClient.get<Record<number, Record<string, unknown>>>(
+    `/dashboards/${dashboardId}/overview-data`, { timeout: 30_000, signal },
   );
   return data;
 }

@@ -1,7 +1,8 @@
 """Применение фильтров к журналу событий (см. 02_DOMAIN_LOGIC.md)."""
 
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -10,6 +11,19 @@ from app.domain.mining.rework import split_cases_by_rework
 from app.domain.types import EventFilter
 
 _SECONDS_PER_DAY = 86400.0
+DASHBOARD_TIMEZONE = ZoneInfo("Europe/Moscow")
+
+
+def case_period_bounds(period: dict[str, str]) -> tuple[datetime, datetime]:
+    """Дата окончания включается целиком по календарю дашборда."""
+    first = date.fromisoformat(period["from"])
+    last = date.fromisoformat(period["to"])
+    if first > last:
+        raise ValueError("Дата начала периода позже даты окончания")
+    return (
+        datetime.combine(first, time.min, DASHBOARD_TIMEZONE),
+        datetime.combine(last + timedelta(days=1), time.min, DASHBOARD_TIMEZONE),
+    )
 
 
 def parse_filters(data: dict[str, Any] | None) -> EventFilter:
@@ -42,6 +56,8 @@ def parse_filters(data: dict[str, Any] | None) -> EventFilter:
 
     return EventFilter(
         date_range=date_range,
+        case_start_range=(case_period_bounds(data["case_start_range"])
+                          if data.get("case_start_range") else None),
         departments=data.get("departments"),
         roles=data.get("roles"),
         resources=data.get("resources"),
@@ -61,6 +77,10 @@ def apply_filter(df: pd.DataFrame, event_filter: EventFilter) -> pd.DataFrame:
     проходит фильтр, остаются ВСЕ его события (трасса не рвётся)."""
     result = df
 
+    if event_filter.case_start_range is not None:
+        start, end = event_filter.case_start_range
+        starts = df.groupby("case_id")["timestamp_start"].transform("min")
+        result = result[(starts >= start) & (starts < end)]
     if event_filter.date_range is not None:
         start, end = event_filter.date_range
         result = result[

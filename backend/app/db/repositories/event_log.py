@@ -1,9 +1,12 @@
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 
 import pandas as pd
 from sqlalchemy import ColumnElement, delete, distinct, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from starlette.concurrency import run_in_threadpool
 
 from app.db.models.event_log import EventLog
 from app.domain.types import Event, EventFilter
@@ -46,6 +49,25 @@ class PostgresEventLogRepository:
         ]
         if filters is None:
             return conditions
+        if filters.case_start_range is not None:
+            start, end = filters.case_start_range
+            candidate = aliased(EventLog)
+            earlier = aliased(EventLog)
+            started_in_range = (
+                select(candidate.case_id)
+                .where(
+                    candidate.physical_dataset_id == dataset_id,
+                    candidate.timestamp_start >= start,
+                    candidate.timestamp_start < end,
+                    ~select(earlier.id).where(
+                        earlier.physical_dataset_id == dataset_id,
+                        earlier.case_id == candidate.case_id,
+                        earlier.timestamp_start < start,
+                    ).exists(),
+                )
+                .distinct()
+            )
+            conditions.append(EventLog.case_id.in_(started_in_range))
         if filters.date_range is not None:
             start, end = filters.date_range
             conditions.append(EventLog.timestamp_start >= start)
@@ -141,6 +163,23 @@ class PostgresEventLogRepository:
     async def get_unique_resources(self, dataset_id: int) -> list[str]:
         return await self._unique_values(dataset_id, EventLog.resource)
 
+    async def latest_event_start(self, dataset_id: int) -> datetime | None:
+        stmt = (
+            select(EventLog.timestamp_start)
+            .where(EventLog.physical_dataset_id == dataset_id)
+            .order_by(EventLog.timestamp_start.desc())
+            .limit(1)
+        )
+        return await self.session.scalar(stmt)
+
+    async def filter_values(self, dataset_id: int) -> dict[str, list[str | None]]:
+        columns = (EventLog.department, EventLog.resource, EventLog.activity)
+        stmt = select(*(func.array_agg(distinct(col)).label(col.key) for col in columns)).where(
+            EventLog.physical_dataset_id == dataset_id,
+        )
+        row = (await self.session.execute(stmt)).mappings().one()
+        return {col.key: row[col.key] or [] for col in columns}
+
     async def get_events_by_dataset(
         self, dataset_id: int, filters: EventFilter | None = None, chunk_size: int = _STREAM_CHUNK
     ) -> AsyncIterator[Event]:
@@ -175,6 +214,11 @@ class PostgresEventLogRepository:
             EventLog.department,
             EventLog.attributes,
             EventLog.own_duration_sec,
-        ).where(*self._conditions(dataset_id, filters))
+        ).where(*self._conditions(dataset_id, filters)).order_by(EventLog.id)
         rows = (await self.session.execute(stmt)).all()
-        return pd.DataFrame(rows, columns=_DF_COLUMNS)
+        if not rows:
+            return pd.DataFrame(columns=_DF_COLUMNS).astype({
+                "timestamp_start": "datetime64[ns, UTC]",
+                "timestamp_end": "datetime64[ns, UTC]",
+            })
+        return await run_in_threadpool(pd.DataFrame, rows, columns=_DF_COLUMNS)

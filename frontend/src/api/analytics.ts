@@ -29,6 +29,7 @@ export interface TopPathsResponse {
 
 export interface EventFilter {
   date_range?: { from: string; to: string };
+  case_start_range?: { from: string; to: string };
   departments?: string[];
   roles?: string[];
   resources?: string[];

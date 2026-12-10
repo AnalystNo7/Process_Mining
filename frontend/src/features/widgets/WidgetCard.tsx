@@ -79,17 +79,28 @@ const COL_N_OPTIONS = [5, 10, 15, 20, 30].map((value) => ({
   label: `Столбцов: ${value}`,
 }));
 
+const DYNAMICS_TITLES: Record<string, string> = {
+  День: 'Динамика по дням',
+  Неделя: 'Динамика по неделям',
+  Квартал: 'Динамика по кварталам',
+  Год: 'Динамика по годам',
+};
+
 export function WidgetCard({
   widget,
   onDelete,
   editing = false,
   onAutoHeight,
+  scope,
+  batchData,
 }: {
   widget: Widget;
   onDelete: (id: number) => void;
   editing?: boolean;
   /** Сообщает родителю желаемую высоту ячейки (строк сетки) под число операций. */
   onAutoHeight?: (widgetId: number, rows: number) => void;
+  scope?: object;
+  batchData?: { data?: Record<string, unknown>; isLoading: boolean; isError: boolean };
 }) {
   const queryClient = useQueryClient();
   const hasControls = DURATION_CONTROL_TYPES.has(widget.widget_type);
@@ -154,32 +165,23 @@ export function WidgetCard({
   const [stat, setStat] = useState<string>(defaultStat);
   const [colLimit, setColLimit] = useState<number>(defaultColLimit);
 
-  const { data, isLoading, isError } = useQuery({
-    queryKey: hasControls
-      ? [
-          'widget-data',
-          widget.id,
-          limit,
-          sortBy,
-          isHeatmap ? stat : null,
-          isHeatmap ? colLimit : null,
-        ]
-      : isBreakdown ? ['widget-data', widget.id, 'duration-breakdown'] : ['widget-data', widget.id],
-    queryFn: () =>
-      getWidgetData(
-        widget.id,
-        hasControls
-          ? {
-              limit,
-              sort_by: sortBy,
-              ...(isHeatmap ? { stat, col_limit: colLimit } : {}),
-            }
-          : isBreakdown ? { duration_breakdown: true } : undefined,
-      ),
+  const overrides = hasControls
+    ? { limit, sort_by: sortBy, ...(isHeatmap ? { stat, col_limit: colLimit } : {}) }
+    : isBreakdown ? { duration_breakdown: true } : {};
+  const widgetQuery = useQuery({
+    queryKey: ['widget-data', widget.id, scope, overrides],
+    queryFn: ({ signal }) => getWidgetData(widget.id, {
+      ...overrides, use_dashboard_period: true,
+    }, signal),
+    enabled: batchData === undefined,
     // T43.1: при ошибке (таймаут, 500) не ретраим бесконечно — сразу
     // покажем Empty с сообщением, чтобы пользователь не сидел на <Spin />.
     retry: 1,
   });
+  const { data, isLoading, isError } = batchData ?? widgetQuery;
+  const dynamicsTitle = widget.widget_type === 'monthly_dynamics' && widget.title === 'Динамика по месяцам'
+    ? DYNAMICS_TITLES[String(data?.x_label)] : undefined;
+  const title = dynamicsTitle ?? widget.title;
 
   // Адаптивная высота карточки под число операций (виджеты длительности):
   // считаем nOps из данных и сообщаем родителю желаемую высоту ячейки сетки.
@@ -224,10 +226,10 @@ export function WidgetCard({
           }}
         >
           {editing ? <DragOutlined style={{ color: 'var(--gpc-gray-400)' }} /> : null}
-          {widget.title}
+          {title}
           {hint ? (
             <Popover
-              title={widget.title}
+              title={title}
               content={<div style={{ maxWidth: 320 }}>{hint}</div>}
             >
               <QuestionCircleOutlined

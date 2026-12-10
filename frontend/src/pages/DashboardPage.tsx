@@ -59,12 +59,12 @@ export function DashboardPage() {
   // process.process (ProcessGraphTab embedded). На бэке хранятся в произвольном
   // формате (Record<string, unknown>) — кастуем к EventFilter (поля совместимы).
   const globalFilters = useMemo<EventFilter>(
-    () => (dashboard?.global_filters ?? {}) as EventFilter,
-    [dashboard?.global_filters],
+    () => (dashboard?.effective_filters ?? dashboard?.global_filters ?? {}) as EventFilter,
+    [dashboard?.effective_filters, dashboard?.global_filters],
   );
 
   const isRequestStudy = vd?.config?.study === 'requests';
-  const activeTab = selectedTab ?? (isRequestStudy || search.get('tab') === 'distribution'
+  const activeTab = selectedTab ?? (search.get('tab') === 'distribution'
     ? 'process.distribution' : DEFAULT_TAB_KEY);
   const requestTab = activeTab === 'process.distribution' && isRequestStudy;
 
@@ -80,10 +80,9 @@ export function DashboardPage() {
   const updateFiltersMutation = useMutation({
     mutationFn: (filters: Record<string, unknown>) =>
       updateDashboard(dashboardId, { global_filters: filters }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       notifySuccess('Фильтры применены');
-      void queryClient.invalidateQueries({ queryKey: ['dashboard', dashboardId] });
-      void queryClient.invalidateQueries({ queryKey: ['widget-data'] });
+      queryClient.setQueryData(['dashboard', dashboardId], updated);
     },
     onError: (error) => notifyError(getErrorMessage(error)),
   });
@@ -153,12 +152,15 @@ export function DashboardPage() {
       ) : (
         <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
           {!requestTab && <OverviewFilterPanel
+            key={JSON.stringify([dashboardId, globalFilters])}
             dashboard={dashboard}
             onApply={updateFiltersMutation.mutate}
             isApplying={updateFiltersMutation.isPending}
           />}
           <div style={{ flex: 1, minWidth: 0 }}>
             <DashboardTabs
+              dashboardId={dashboardId}
+              overviewBatchSupported={dashboard?.effective_filters !== undefined}
               widgets={widgets}
               editing={editing}
               onLayoutChange={handleLayoutChange}

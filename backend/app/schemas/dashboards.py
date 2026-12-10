@@ -70,6 +70,7 @@ class DashboardResponse(BaseModel):
     name: str
     description: str | None
     global_filters: dict[str, Any]
+    effective_filters: dict[str, Any] = Field(default_factory=dict)
     applied_slice_id: int | None
     layout: list[Any]
     template_kind: str

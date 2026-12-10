@@ -5,6 +5,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from app.domain.mining.duration import compute_case_duration
@@ -29,10 +30,18 @@ def compute_path_hash(activities: Sequence[str]) -> str:
 def get_case_traces(df: pd.DataFrame, activity_col: str = "activity") -> pd.Series:
     """Для каждого кейса — кортеж операций в хронологическом порядке.
     Возвращает Series: index=case_id, value=tuple[str, ...]."""
-    return (
-        df.sort_values(["case_id", "timestamp_start", "timestamp_end"])
-        .groupby("case_id")[activity_col]
-        .apply(tuple)
+    ordered = df[["case_id", "timestamp_start", "timestamp_end", activity_col]].dropna(
+        subset=["case_id"],
+    ).sort_values(["case_id", "timestamp_start", "timestamp_end"])
+    if ordered.empty:
+        return pd.Series(dtype=object, index=pd.Index([], name="case_id"), name=activity_col)
+    cases = ordered["case_id"].to_numpy()
+    operations = ordered[activity_col].to_numpy()
+    starts = np.r_[0, np.flatnonzero(cases[1:] != cases[:-1]) + 1]
+    ends = np.r_[starts[1:], len(cases)]
+    return pd.Series(
+        [tuple(operations[start:end]) for start, end in zip(starts, ends, strict=True)],
+        index=pd.Index(cases[starts], name="case_id"), name=activity_col, dtype=object,
     )
 
 
@@ -41,6 +50,10 @@ def get_top_n_variants(
 ) -> pd.DataFrame:
     """Топ-N уникальных трасс: trace | path_hash | n_cases | avg_duration_seconds |
     example_case_ids | case_ids. Сортировка по n_cases убыв."""
+    return _rank_variants(df, get_case_traces(df, activity_col), n)
+
+
+def _rank_variants(df: pd.DataFrame, traces: pd.Series, n: int) -> pd.DataFrame:
     columns = [
         "trace",
         "path_hash",
@@ -49,7 +62,6 @@ def get_top_n_variants(
         "example_case_ids",
         "case_ids",
     ]
-    traces = get_case_traces(df, activity_col)
     if traces.empty:
         return pd.DataFrame(columns=columns)
 
@@ -76,12 +88,18 @@ def get_variants_coverage(
     df: pd.DataFrame, n: int = 5, activity_col: str = "activity"
 ) -> dict[str, Any]:
     """Сколько кейсов покрывают топ-N путей."""
+    return summarize_variants(df, n, activity_col)[1]
+
+
+def summarize_variants(
+    df: pd.DataFrame, n: int, activity_col: str = "activity",
+) -> tuple[pd.DataFrame, dict[str, Any]]:
     traces = get_case_traces(df, activity_col)
     total_cases = int(len(traces))
     total_variants = int(traces.nunique())
-    top_n = get_top_n_variants(df, n=n, activity_col=activity_col)
+    top_n = _rank_variants(df, traces, n)
     covered = int(top_n["n_cases"].sum()) if len(top_n) else 0
-    return {
+    return top_n, {
         "total_cases": total_cases,
         "total_variants": total_variants,
         "top_n": n,

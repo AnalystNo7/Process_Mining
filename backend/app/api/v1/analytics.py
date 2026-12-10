@@ -3,12 +3,14 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user
 from app.core.exceptions import EntityNotFoundError
 from app.db.models.datasets import VirtualDataset
 from app.db.models.projects import Project
 from app.db.models.users import User
+from app.db.repositories.event_log import PostgresEventLogRepository
 from app.db.session import get_db
 from app.domain.mining.bpmn_export import dfg_to_bpmn
 from app.domain.mining.dynamics import (
@@ -17,13 +19,14 @@ from app.domain.mining.dynamics import (
 )
 from app.domain.mining.graph import build_dfg, build_top_paths_graph, filter_dfg, limit_dfg
 from app.domain.mining.resources import compute_resource_workload
+from app.domain.mining.role_mapping import UNMAPPED_ROLE
 from app.domain.mining.rework import (
     compute_global_rework_pct,
     compute_operation_summary,
     compute_rework_per_operation,
 )
 from app.domain.mining.sla import aggregate_sla_compliance, evaluate_sla
-from app.domain.mining.variants import get_top_n_variants, get_variants_coverage
+from app.domain.mining.variants import summarize_variants
 from app.domain.mining.workday import WorkdayCalculator
 from app.schemas.analytics import (
     CytoscapeElement,
@@ -123,8 +126,7 @@ async def top_paths(
     column = analytics_service.activity_column(
         analytics_service.resolve_activity_level(virtual, activity_level)
     )
-    variants_df = get_top_n_variants(df, n=n, activity_col=column)
-    coverage = get_variants_coverage(df, n=n, activity_col=column)
+    variants_df, coverage = await run_in_threadpool(summarize_variants, df, n, column)
     return TopPathsResponse(
         total_cases=coverage["total_cases"],
         total_variants=coverage["total_variants"],
@@ -216,12 +218,11 @@ async def process_map(
     column = analytics_service.activity_column(
         analytics_service.resolve_activity_level(virtual, activity_level)
     )
-    coverage = get_variants_coverage(df, n=n, activity_col=column)
+    variants_df, coverage = await run_in_threadpool(summarize_variants, df, n, column)
 
     paths: list[PathRow] = []
     if mode == "top_paths":
-        variants_df = get_top_n_variants(df, n=n, activity_col=column)
-        graph = build_top_paths_graph(df, variants_df, column)
+        graph = await run_in_threadpool(build_top_paths_graph, df, variants_df, column)
         paths = [
             PathRow(
                 index=idx,
@@ -234,9 +235,8 @@ async def process_map(
             for idx, (_, row) in enumerate(variants_df.iterrows())
         ]
     else:
-        graph = limit_dfg(
-            filter_dfg(build_dfg(df, column), min_edge_frequency_pct), max_nodes
-        )
+        dfg_graph = await run_in_threadpool(build_dfg, df, column)
+        graph = limit_dfg(filter_dfg(dfg_graph, min_edge_frequency_pct), max_nodes)
 
     return ProcessMapResponse(
         mode=mode,
@@ -292,7 +292,7 @@ async def operations(
     column = analytics_service.activity_column(
         analytics_service.resolve_activity_level(virtual, activity_level)
     )
-    summary = compute_operation_summary(df, column)
+    summary = await run_in_threadpool(compute_operation_summary, df, column)
     return OperationsResponse(
         items=[
             OperationSummaryRow(
@@ -317,16 +317,16 @@ async def filter_options(
 ) -> FilterOptionsResponse:
     """Уникальные значения для селектов панели фильтров."""
     virtual = await _get_vd(db, project_id, vd_id)
-    df = await analytics_service.load_vd_dataframe(db, virtual)
+    values = await PostgresEventLogRepository(db).filter_values(virtual.physical_dataset_id)
+    mapping = virtual.role_mapping_snapshot.get("mapping", {})
+    roles = (mapping.get(department) for department in values["department"])
 
     def _distinct(column: str) -> list[str]:
-        if column not in df.columns:
-            return []
-        return sorted(str(value) for value in df[column].dropna().unique())
+        return sorted(value for value in values[column] if value is not None)
 
     return FilterOptionsResponse(
         departments=_distinct("department"),
-        roles=_distinct("role"),
+        roles=sorted({role if role is not None else UNMAPPED_ROLE for role in roles}),
         resources=_distinct("resource"),
         activities=_distinct("activity"),
     )
@@ -374,7 +374,7 @@ async def monthly_dynamics(
     df = await analytics_service.load_vd_dataframe(
         db, virtual, analytics_service.filter_from_query(filters)
     )
-    dynamics_df = compute_monthly_dynamics(df, activity_filter=activity)
+    dynamics_df = await run_in_threadpool(compute_monthly_dynamics, df, activity_filter=activity)
     return MonthlyDynamicsResponse(
         items=[
             MonthlyDynamicsRow(

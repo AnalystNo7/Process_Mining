@@ -1,10 +1,11 @@
 import { Empty, Tabs } from 'antd';
+import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import GridLayout, { type Layout } from 'react-grid-layout';
 
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import type { EventFilter } from '@/api/analytics';
-import type { Widget, WidgetLayoutItem } from '@/api/dashboards';
+import { getOverviewData, type Widget, type WidgetLayoutItem } from '@/api/dashboards';
 import { CasesTab } from '@/features/analytics/CasesTab';
 import { DatasetTab } from '@/features/analytics/DatasetTab';
 import { ProcessGraphTab } from '@/features/analytics/ProcessGraphTab';
@@ -24,7 +25,14 @@ const ROW_HEIGHT = 60;
 const GRID_MARGIN: [number, number] = [16, 16];
 const GRID_PADDING: [number, number] = [0, 0];
 
+const OVERVIEW_BATCH_TYPES = new Set([
+  'kpi_card', 'monthly_dynamics', 'events_per_case_histogram',
+  'case_flow_cumulative', 'rework_table', 'top_paths_graph',
+]);
+
 interface DashboardTabsProps {
+  dashboardId: number;
+  overviewBatchSupported: boolean;
   widgets: Widget[];
   editing: boolean;
   onLayoutChange: (items: WidgetLayoutItem[]) => void;
@@ -50,6 +58,8 @@ interface DashboardTabsProps {
  * собственный GridLayout с независимой сеткой.
  */
 export function DashboardTabs({
+  dashboardId,
+  overviewBatchSupported,
   widgets,
   editing,
   onLayoutChange,
@@ -128,6 +138,10 @@ export function DashboardTabs({
     }
     return (
       <TabGrid
+        dashboardId={dashboardId}
+        overviewBatchSupported={overviewBatchSupported}
+        globalFilters={globalFilters}
+        activityLevel={activityLevel}
         widgets={widgets}
         tabKey={tabKey}
         editing={editing}
@@ -191,6 +205,10 @@ function TabBody({ top, activeKey, onActiveChange, renderContent }: TabBodyProps
 }
 
 interface TabGridProps {
+  dashboardId: number;
+  overviewBatchSupported: boolean;
+  globalFilters?: EventFilter;
+  activityLevel?: string;
   widgets: Widget[];
   tabKey: string;
   editing: boolean;
@@ -200,6 +218,10 @@ interface TabGridProps {
 
 /** GridLayout одной (под)вкладки. Сетка независимая, флаш позиций — отложенный. */
 function TabGrid({
+  dashboardId,
+  overviewBatchSupported,
+  globalFilters,
+  activityLevel,
   widgets,
   tabKey,
   editing,
@@ -241,6 +263,17 @@ function TabGrid({
     () => widgets.filter((w) => w.tab === tabKey),
     [widgets, tabKey],
   );
+  const batch = overviewBatchSupported && tabKey === 'overview';
+  const batchWidgets = batch ? tabWidgets.filter((w) => OVERVIEW_BATCH_TYPES.has(w.widget_type)) : [];
+  const scope = { filters: globalFilters, activityLevel };
+  const overview = useQuery({
+    queryKey: ['dashboard-overview', dashboardId, scope,
+      batchWidgets.map((w) => [w.id, w.config, w.local_filters, w.use_global_filters])],
+    queryFn: ({ signal }) => getOverviewData(dashboardId, signal),
+    enabled: batchWidgets.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const layout: Layout[] = useMemo(
     () =>
@@ -300,6 +333,12 @@ function TabGrid({
                 onDelete={onDeleteWidget}
                 editing={editing}
                 onAutoHeight={handleAutoHeight}
+                scope={scope}
+                batchData={batch && OVERVIEW_BATCH_TYPES.has(widget.widget_type) ? {
+                  data: overview.data?.[widget.id],
+                  isLoading: overview.isLoading,
+                  isError: overview.isError,
+                } : undefined}
               />
             </div>
           ))}

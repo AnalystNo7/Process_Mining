@@ -28,8 +28,8 @@ from app.services import dashboard_service, widget_data_service
 router = APIRouter(tags=["Дашборды"])
 
 
-def _to_response(
-    dashboard: Dashboard, widgets: list[DashboardWidget]
+async def _to_response(
+    db: AsyncSession, dashboard: Dashboard, widgets: list[DashboardWidget]
 ) -> DashboardResponse:
     return DashboardResponse(
         id=dashboard.id,
@@ -37,6 +37,9 @@ def _to_response(
         name=dashboard.name,
         description=dashboard.description,
         global_filters=dashboard.global_filters,
+        effective_filters=await dashboard_service.effective_dashboard_filters(
+            db, dashboard, use_period=True,
+        ),
         applied_slice_id=dashboard.applied_slice_id,
         layout=dashboard.layout,
         template_kind=dashboard.template_kind,
@@ -65,7 +68,7 @@ async def create_dashboard(
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    return _to_response(dashboard, [])
+    return await _to_response(db, dashboard, [])
 
 
 @router.get(
@@ -94,7 +97,7 @@ async def get_dashboard(
         dashboard, widgets = await dashboard_service.get_dashboard(db, dashboard_id)
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    return _to_response(dashboard, widgets)
+    return await _to_response(db, dashboard, widgets)
 
 
 @router.patch("/dashboards/{dashboard_id}", response_model=DashboardResponse)
@@ -112,7 +115,7 @@ async def update_dashboard(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except PermissionDeniedError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
-    return _to_response(dashboard, widgets)
+    return await _to_response(db, dashboard, widgets)
 
 
 @router.patch(
@@ -138,7 +141,7 @@ async def update_widget_layouts(
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except BusinessRuleError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    return _to_response(dashboard, widgets)
+    return await _to_response(db, dashboard, widgets)
 
 
 @router.delete("/dashboards/{dashboard_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -172,7 +175,7 @@ async def duplicate_dashboard(
         dashboard, widgets = await dashboard_service.get_dashboard(db, copy.id)
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    return _to_response(dashboard, widgets)
+    return await _to_response(db, dashboard, widgets)
 
 
 @router.post(
@@ -198,6 +201,19 @@ async def add_widget(
     return WidgetResponse.model_validate(widget)
 
 
+@router.get("/dashboards/{dashboard_id}/overview-data")
+async def get_overview_data(
+    dashboard_id: int,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> dict[int, dict[str, Any]]:
+    try:
+        dashboard, widgets = await dashboard_service.get_dashboard(db, dashboard_id)
+        return await widget_data_service.compute_overview_data(db, dashboard, widgets)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
 @router.get("/widgets/{widget_id}/data")
 async def get_widget_data(
     widget_id: int,
@@ -206,6 +222,7 @@ async def get_widget_data(
     stat: str | None = Query(default=None),
     col_limit: int | None = Query(default=None, ge=1, le=50),
     duration_breakdown: bool = False,
+    use_dashboard_period: bool = False,
     db: AsyncSession = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -226,7 +243,7 @@ async def get_widget_data(
     try:
         widget = await dashboard_service.get_widget(db, widget_id)
         return await widget_data_service.compute_widget_data(
-            db, widget, overrides=overrides
+            db, widget, overrides=overrides, use_dashboard_period=use_dashboard_period,
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

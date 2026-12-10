@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import Request
@@ -6,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessRuleError, EntityNotFoundError, PermissionDeniedError
 from app.db.models.dashboards import Dashboard, DashboardWidget
-from app.db.models.datasets import VirtualDataset
+from app.db.models.datasets import NamedSlice, VirtualDataset
 from app.db.models.users import User
+from app.db.repositories.event_log import PostgresEventLogRepository
+from app.domain.mining.filters import DASHBOARD_TIMEZONE
 from app.schemas.dashboards import (
     DashboardCreate,
     DashboardLayoutUpdate,
@@ -185,6 +188,43 @@ async def get_dashboard(
     if dashboard is None:
         raise EntityNotFoundError(f"Дашборд с id={dashboard_id} не найден")
     return dashboard, await _get_widgets(db, dashboard_id)
+
+
+async def effective_dashboard_filters(
+    db: AsyncSession, dashboard: Dashboard, *, use_period: bool,
+) -> dict[str, Any]:
+    filters = dict(dashboard.global_filters or {})
+    if dashboard.applied_slice_id is not None:
+        applied = await db.get(NamedSlice, dashboard.applied_slice_id)
+        if applied is not None:
+            return {"granularity": filters.get("granularity", "M"), **applied.filters}
+
+    legacy = filters.get("date_range")
+    if not filters.get("case_start_range") and legacy and legacy.get("from") and legacy.get("to"):
+        # Старый календарь сохранял границы как ISO datetime в зоне браузера.
+        period = {}
+        for bound in ("from", "to"):
+            value = datetime.fromisoformat(legacy[bound])
+            if value.tzinfo is not None:
+                value = value.astimezone(DASHBOARD_TIMEZONE)
+            period[bound] = value.date().isoformat()
+        filters["case_start_range"] = period
+        del filters["date_range"]
+    if filters.get("period") == "all" or filters.get("case_start_range") or not use_period:
+        return filters
+
+    virtual = await db.get(VirtualDataset, dashboard.virtual_dataset_id)
+    if virtual is None:
+        return filters
+    latest = await PostgresEventLogRepository(db).latest_event_start(virtual.physical_dataset_id)
+    if latest is not None:
+        last = latest.astimezone(DASHBOARD_TIMEZONE).date()
+        filters["case_start_range"] = {
+            "from": (last - timedelta(days=6)).isoformat(), "to": last.isoformat(),
+        }
+    filters["period"] = "latest_week"
+    filters.setdefault("granularity", "D")
+    return filters
 
 
 async def _require_owner(dashboard: Dashboard, actor: User) -> None:

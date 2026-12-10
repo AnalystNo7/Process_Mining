@@ -141,8 +141,9 @@ export function ProcessGraphTab({
   }, [crossFilterOn, selectedPaths, paths, filters]);
 
   const effectiveKey = JSON.stringify(effectiveFilters);
+  const reusePaths = mode === 'top_paths' && effectiveKey === filtersKey;
 
-  const mapQuery = useQuery({
+  const configuredMapQuery = useQuery({
     queryKey: [
       'process-map',
       projectId,
@@ -163,7 +164,9 @@ export function ProcessGraphTab({
         max_nodes: maxNodes,
         filters: effectiveFilters,
       }),
+    enabled: !reusePaths,
   });
+  const mapQuery = reusePaths ? pathsQuery : configuredMapQuery;
 
   const operationsQuery = useQuery({
     queryKey: ['process-operations', projectId, vdId, effectiveActivityLevel, effectiveKey],

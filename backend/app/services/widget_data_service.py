@@ -1,13 +1,16 @@
 """Расчёт данных для отрисовки виджетов дашборда (см. 04_UI.md, T26-T29)."""
 
+from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.exceptions import BusinessRuleError, EntityNotFoundError
 from app.db.models.dashboards import Dashboard, DashboardWidget
-from app.db.models.datasets import NamedSlice, VirtualDataset
+from app.db.models.datasets import VirtualDataset
 from app.domain.mining.duration import (
     compute_case_duration_cdf,
     compute_duration_bottleneck_heatmap,
@@ -29,10 +32,10 @@ from app.domain.mining.rework import (
     compute_rework_per_operation,
 )
 from app.domain.mining.sla import aggregate_sla_compliance, evaluate_sla
-from app.domain.mining.variants import get_top_n_variants, get_variants_coverage
+from app.domain.mining.variants import summarize_variants
 from app.domain.mining.workday import WorkdayCalculator
 from app.domain.types import EventFilter
-from app.services import analytics_service
+from app.services import analytics_service, dashboard_service
 from app.services.duration_breakdown_service import compute_duration_breakdown
 from app.tasks.compute_stats import build_stats
 
@@ -87,26 +90,32 @@ _GRANULARITY_WIDGETS = {
 }
 
 
-def _dashboard_granularity(dashboard: Dashboard) -> str:
-    """Гранулярность из глобальных фильтров дашборда: D/W/M/Q. По умолчанию M."""
-    if not dashboard.global_filters:
-        return "M"
-    value = str(dashboard.global_filters.get("granularity", "M")).upper()
-    return value if value in {"D", "W", "M", "Q", "Y"} else "M"
+@dataclass
+class _Selection:
+    virtual: VirtualDataset
+    event_filter: EventFilter | None
+    frame: pd.DataFrame | None
+
+    @property
+    def events(self) -> pd.DataFrame:
+        assert self.frame is not None
+        return self.frame
+
+    @cached_property
+    def stats(self) -> dict[str, Any]:
+        level = analytics_service.resolve_activity_level(self.virtual, None)
+        return build_stats(self.events, analytics_service.activity_column(level))
 
 
-async def _resolve_filter(
-    db: AsyncSession, widget: DashboardWidget, dashboard: Dashboard
-) -> EventFilter | None:
-    """Эффективный фильтр виджета: локальный, либо глобальный дашборда,
-    либо применённый именованный срез."""
-    if not widget.use_global_filters:
-        return parse_filters(widget.local_filters) if widget.local_filters else None
-    if dashboard.applied_slice_id is not None:
-        applied = await db.get(NamedSlice, dashboard.applied_slice_id)
-        if applied is not None:
-            return parse_filters(applied.filters)
-    return parse_filters(dashboard.global_filters) if dashboard.global_filters else None
+def _saved_kpis(virtual: VirtualDataset, event_filter: EventFilter | None) -> dict[str, Any]:
+    if event_filter is None and analytics_service.resolve_activity_level(virtual, None) == "raw":
+        return virtual.cached_stats or {}
+    return {}
+
+
+def _widget_filter(widget: DashboardWidget, global_filters: dict[str, Any]) -> EventFilter | None:
+    event_filter = parse_filters(global_filters if widget.use_global_filters else widget.local_filters)
+    return None if event_filter == EventFilter() else event_filter
 
 
 def _month_column(df: pd.DataFrame) -> pd.Series:
@@ -119,41 +128,23 @@ def _month_column(df: pd.DataFrame) -> pd.Series:
     )
 
 
-async def _kpi_card(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _kpi_card(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
     metric = config.get("metric", "total_cases")
     fmt = config.get("format", "number")
-    activity_level = config.get("activity_level", "raw")
-    activity_col = analytics_service.activity_column(activity_level)
-    stats: dict[str, Any] | None = None
-    # cached_stats считается по raw-операциям. В режиме разметки (role) и при
-    # фильтре пересчитываем на лету по нужной колонке операции.
-    if (
-        activity_level != "role"
-        and event_filter is None
-        and virtual.cached_stats
-    ):
-        stats = virtual.cached_stats
-        if metric not in stats:  # старый кэш не содержит новые KPI — пересчёт
-            stats = None
-    if stats is None:
-        df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
-        stats = build_stats(df, activity_col)
-    value = stats.get(metric)
+    saved = _saved_kpis(selection.virtual, selection.event_filter)
+    value = saved[metric] if metric in saved else selection.stats.get(metric)
     return {"value": value, "formatted": format_value(value, fmt), "delta": None}
 
 
-async def _monthly_dynamics(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _monthly_dynamics(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
+    granularity = str(config.get("granularity", "M"))
     result = compute_monthly_dynamics(
-        df,
-        activity_filter=config.get("activity_filter"),
-        granularity=str(config.get("granularity", "M")),
+        df, activity_filter=config.get("activity_filter"), granularity=granularity,
     )
     secs = result["avg_sojourn_seconds"]
     valid = secs.dropna()
@@ -179,7 +170,8 @@ async def _monthly_dynamics(
         ],
         "line_data": line_data,
         "line_text": line_text,
-        "x_label": "Месяц",
+        "x_label": {"D": "День", "W": "Неделя", "M": "Месяц", "Q": "Квартал",
+                    "Y": "Год"}.get(granularity, "Период"),
         "y_label": "Количество операций",
     }
 
@@ -191,11 +183,10 @@ _BAR_SOURCES = {
 }
 
 
-async def _bar_or_line_chart(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _bar_or_line_chart(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     source = config.get("data_source", "monthly_dynamics")
     limit = int(config.get("limit", 20))
 
@@ -227,11 +218,10 @@ async def _bar_or_line_chart(
     }
 
 
-async def _heatmap(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _heatmap(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     y_axis = config.get("y_axis", "department")
     if len(df) == 0 or y_axis not in df.columns:
         return {"cells": [], "x_label": "Месяц", "y_label": y_axis}
@@ -248,11 +238,10 @@ async def _heatmap(
     }
 
 
-async def _rework_table(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _rework_table(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     limit = int(config.get("limit", 25))
     rework_df = compute_rework_per_operation(df, column)
@@ -270,11 +259,10 @@ async def _rework_table(
     }
 
 
-async def _resource_analysis_table(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _resource_analysis_table(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     limit = int(config.get("limit", 30))
     workload = compute_resource_workload(df)
     return {
@@ -326,11 +314,10 @@ def _dfg_to_cytoscape(
     }
 
 
-async def _process_graph(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _process_graph(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     # Safe defaults для дашборд-виджета (T43.1): без limit_dfg dagre-layout
     # Cytoscape висит на сотнях узлов. 5% порог и 60 узлов — те же значения,
@@ -343,15 +330,13 @@ async def _process_graph(
     )
 
 
-async def _top_paths_graph(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _top_paths_graph(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     n_paths = int(config.get("n_paths", 5))
-    variants_df = get_top_n_variants(df, n=n_paths, activity_col=column)
-    coverage = get_variants_coverage(df, n=n_paths, activity_col=column)
+    variants_df, coverage = summarize_variants(df, n_paths, column)
     return {
         "variants": [
             {
@@ -365,11 +350,10 @@ async def _top_paths_graph(
     }
 
 
-async def _operations_dynamics(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _operations_dynamics(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     result = compute_operations_dynamics(df, granularity=str(config.get("granularity", "M")))
     return {
         "bars": [
@@ -386,11 +370,10 @@ async def _operations_dynamics(
     }
 
 
-async def _events_per_case_histogram(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _events_per_case_histogram(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     hist = compute_events_per_case_histogram(df)
     return {
         "data": [
@@ -402,11 +385,10 @@ async def _events_per_case_histogram(
     }
 
 
-async def _case_flow_cumulative(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _case_flow_cumulative(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     flow = compute_case_flow(df, granularity=str(config.get("granularity", "M")))
     return {
         "inflow": [
@@ -423,11 +405,10 @@ async def _case_flow_cumulative(
     }
 
 
-async def _operations_summary_short(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _operations_summary_short(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     summary = compute_operation_summary_short(df, column)
     limit = int(config.get("limit", 50))
@@ -444,11 +425,10 @@ async def _operations_summary_short(
     }
 
 
-async def _operation_durations_boxplot(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _operation_durations_boxplot(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     sort_by = config.get("sort_by", "frequency")
     if sort_by not in ("frequency", "duration"):
@@ -458,21 +438,19 @@ async def _operation_durations_boxplot(
     )
 
 
-async def _case_duration_cdf(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _case_duration_cdf(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     sla_hours = config.get("sla_target_hours", 24)
     sla_seconds = float(sla_hours) * 3600 if sla_hours else None
     return compute_case_duration_cdf(df, sla_seconds)
 
 
-async def _duration_bottleneck_heatmap(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _duration_bottleneck_heatmap(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     dimension = config.get("dimension", "department")
     if dimension not in ("department", "resource"):
@@ -489,11 +467,10 @@ async def _duration_bottleneck_heatmap(
     )
 
 
-async def _sojourn_vs_own(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _sojourn_vs_own(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    df = selection.events
     column = analytics_service.activity_column(config.get("activity_level", "raw"))
     sort_by = config.get("sort_by", "frequency")
     if sort_by not in ("frequency", "duration"):
@@ -503,12 +480,11 @@ async def _sojourn_vs_own(
     )
 
 
-async def _sla_compliance_table(
-    db: AsyncSession, virtual: VirtualDataset, config: dict[str, Any],
-    event_filter: EventFilter | None,
+def _sla_compliance_table(
+    selection: _Selection, config: dict[str, Any],
 ) -> dict[str, Any]:
-    df = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
-    evaluated = evaluate_sla(df, virtual.sla_rules_snapshot, WorkdayCalculator())
+    df = selection.events
+    evaluated = evaluate_sla(df, selection.virtual.sla_rules_snapshot, WorkdayCalculator())
     result = aggregate_sla_compliance(evaluated)
     rows = result["rows"]
     if config.get("show_only_operations_with_rules"):
@@ -535,43 +511,112 @@ _HANDLERS = {
     "case_duration_cdf": _case_duration_cdf,
     "duration_bottleneck_heatmap": _duration_bottleneck_heatmap,
     "sojourn_vs_own": _sojourn_vs_own,
-    "duration_breakdown": compute_duration_breakdown,
 }
+
+
+_OVERVIEW_WIDGET_TYPES = frozenset({
+    "kpi_card",
+    "monthly_dynamics",
+    "events_per_case_histogram",
+    "case_flow_cumulative",
+    "rework_table",
+    "top_paths_graph",
+})
+
+
+def _widget_config(
+    widget: DashboardWidget, virtual: VirtualDataset, filters: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    config = dict(widget.config or {})
+    if widget.widget_type in _GRANULARITY_WIDGETS and "granularity" not in config:
+        granularity = str(filters.get("granularity", "M")).upper()
+        config["granularity"] = granularity if granularity in {"D", "W", "M", "Q", "Y"} else "M"
+    config["activity_level"] = analytics_service.resolve_activity_level(virtual, None)
+    if overrides:
+        config.update({k: v for k, v in overrides.items() if v is not None})
+    return config
+
+
+async def _load_selection(
+    db: AsyncSession, virtual: VirtualDataset, event_filter: EventFilter | None,
+    widgets: list[DashboardWidget],
+) -> _Selection:
+    saved = _saved_kpis(virtual, event_filter)
+    all_cached = all(
+        widget.widget_type == "kpi_card" and widget.config.get("metric", "total_cases") in saved
+        for widget in widgets
+    )
+    frame = None if all_cached else await analytics_service.load_vd_dataframe(
+        db, virtual, event_filter,
+    )
+    return _Selection(virtual, event_filter, frame)
+
+
+async def compute_overview_data(
+    db: AsyncSession, dashboard: Dashboard, widgets: list[DashboardWidget],
+) -> dict[int, dict[str, Any]]:
+    virtual = await db.get(VirtualDataset, dashboard.virtual_dataset_id)
+    if virtual is None:
+        raise EntityNotFoundError("Виртуальный датасет не найден")
+    filters = await dashboard_service.effective_dashboard_filters(db, dashboard, use_period=True)
+    groups: list[tuple[EventFilter | None, list[DashboardWidget]]] = []
+    for widget in widgets:
+        if widget.tab != "overview" or widget.widget_type not in _OVERVIEW_WIDGET_TYPES:
+            continue
+        event_filter = _widget_filter(widget, filters)
+        for existing, members in groups:
+            if existing == event_filter:
+                members.append(widget)
+                break
+        else:
+            groups.append((event_filter, [widget]))
+
+    def compute_group(
+        selection: _Selection, members: list[DashboardWidget],
+    ) -> dict[int, dict[str, Any]]:
+        return {
+            widget.id: _HANDLERS[widget.widget_type](
+                selection, _widget_config(widget, virtual, filters),
+            )
+            for widget in members
+        }
+
+    result: dict[int, dict[str, Any]] = {}
+    for event_filter, members in groups:
+        selection = await _load_selection(db, virtual, event_filter, members)
+        result.update(await run_in_threadpool(compute_group, selection, members))
+    return result
 
 
 async def compute_widget_data(
     db: AsyncSession,
     widget: DashboardWidget,
     overrides: dict[str, Any] | None = None,
+    *,
+    use_dashboard_period: bool = False,
 ) -> dict[str, Any]:
-    """Считает данные виджета: применяет фильтры, вызывает нужный алгоритм.
-
-    `overrides` — временные переопределения config из query-параметров запроса
-    (например, limit/sort_by из выпадающих меню виджета). В БД не сохраняются.
-    """
+    """Рассчитывает одну карточку с временными переопределениями её настроек."""
     dashboard = await db.get(Dashboard, widget.dashboard_id)
     if dashboard is None:
         raise EntityNotFoundError("Дашборд виджета не найден")
     virtual = await db.get(VirtualDataset, dashboard.virtual_dataset_id)
     if virtual is None:
         raise EntityNotFoundError("Виртуальный датасет не найден")
+    filters = await dashboard_service.effective_dashboard_filters(
+        db, dashboard, use_period=use_dashboard_period and widget.use_global_filters,
+    )
+    event_filter = _widget_filter(widget, filters)
+    config = _widget_config(widget, virtual, filters, overrides)
+    if widget.widget_type == "duration_breakdown" or (
+        widget.widget_type == "duration_bottleneck_heatmap" and config.get("duration_breakdown")
+    ):
+        return await compute_duration_breakdown(db, virtual, config, event_filter)
 
     handler = _HANDLERS.get(widget.widget_type)
-    if widget.widget_type == "duration_bottleneck_heatmap" and (overrides or {}).get(
-        "duration_breakdown"
-    ):
-        handler = compute_duration_breakdown
     if handler is None:
         raise BusinessRuleError(
             f"Виджет типа {widget.widget_type!r} пока не поддерживается"
         )
-    event_filter = await _resolve_filter(db, widget, dashboard)
-    config = dict(widget.config or {})
-    if widget.widget_type in _GRANULARITY_WIDGETS and "granularity" not in config:
-        config["granularity"] = _dashboard_granularity(dashboard)
-    # Глобальный режим отображения операций уровня VD перекрывает per-widget
-    # activity_level: один переключатель управляет всеми виджетами (raw|role).
-    config["activity_level"] = (virtual.config or {}).get("activity_level", "raw")
-    if overrides:
-        config.update({k: v for k, v in overrides.items() if v is not None})
-    return await handler(db, virtual, config, event_filter)
+    selection = await _load_selection(db, virtual, event_filter, [widget])
+    return await run_in_threadpool(handler, selection, config)

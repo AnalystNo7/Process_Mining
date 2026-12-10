@@ -35,3 +35,4 @@ class EventFilter:
     with_rework: bool | None = None
     attributes_filter: dict[str, list[str]] | None = None
     case_ids: list[str] | None = None
+    case_start_range: tuple[datetime, datetime] | None = None

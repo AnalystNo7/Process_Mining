@@ -1,7 +1,9 @@
 import json
+from dataclasses import replace
 
 import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.db.models.datasets import VirtualDataset
 from app.db.repositories.event_log import PostgresEventLogRepository
@@ -25,11 +27,29 @@ async def load_vd_dataframe(
     """Загружает событийный лог виртуального датасета, применяет маппинг
     ролей из его immutable-снимка и (опционально) фильтр."""
     repo = PostgresEventLogRepository(db)
-    df = await repo.load_to_dataframe(virtual.physical_dataset_id)
-    df = apply_role_mapping(df, virtual.role_mapping_snapshot.get("mapping", {}))
+    sql_filter = None
+    remaining = None
     if event_filter is not None:
-        df = apply_filter(df, event_filter)
-    return df
+        sql_filter = EventFilter(
+            case_start_range=event_filter.case_start_range,
+            date_range=event_filter.date_range,
+            departments=event_filter.departments,
+            resources=event_filter.resources,
+            activities=event_filter.activities,
+            case_ids=event_filter.case_ids,
+        )
+        remaining = replace(
+            event_filter, case_start_range=None, date_range=None, departments=None,
+            resources=None, activities=None, case_ids=None,
+        )
+    df = await repo.load_to_dataframe(virtual.physical_dataset_id, sql_filter)
+    mapping = virtual.role_mapping_snapshot.get("mapping", {})
+
+    def prepare() -> pd.DataFrame:
+        mapped = apply_role_mapping(df, mapping)
+        return mapped if remaining is None else apply_filter(mapped, remaining)
+
+    return await run_in_threadpool(prepare)
 
 
 def activity_column(activity_level: str) -> str:

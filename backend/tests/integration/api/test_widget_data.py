@@ -1,9 +1,12 @@
 import io
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pandas as pd
+from sqlalchemy import select
 
 from app.db.models.datasets import PhysicalDataset
+from app.db.models.event_log import EventLog
+from app.db.repositories.event_log import PostgresEventLogRepository
 from app.services.physical_dataset_service import process_upload
 from app.services.widget_data_service import (
     _pick_duration_unit,
@@ -115,6 +118,68 @@ async def test_kpi_card_widget_data(client, analyst_user, db_session, tmp_path) 
     data = resp.json()
     assert data["value"] == 15
     assert data["formatted"] == "15"
+
+
+async def test_overview_period_loads_complete_cases_once(
+    client, analyst_user, db_session, tmp_path, monkeypatch,
+) -> None:
+    dashboard, widgets = await _setup(
+        client, analyst_user.headers, db_session, analyst_user.id, tmp_path,
+    )
+    url = f"/api/v1/dashboards/{dashboard}"
+    headers = analyst_user.headers
+    period = {"from": "2025-01-09", "to": "2025-01-15"}
+    detail = (await client.get(url, headers=headers)).json()
+    assert detail["effective_filters"]["case_start_range"] == period
+    assert detail["effective_filters"]["granularity"] == "D"
+    assert detail["global_filters"] == {}
+
+    physical_id = await db_session.scalar(select(PhysicalDataset.id))
+    db_session.add_all([
+        # Видна операция после последнего дня, если её экземпляр начался в периоде.
+        EventLog(physical_dataset_id=physical_id, case_id="D14", activity="За периодом",
+                 timestamp_start=datetime(2025, 1, 16, tzinfo=UTC),
+                 timestamp_end=datetime(2025, 1, 16, 1, tzinfo=UTC)),
+        # Событие внутри периода относится к экземпляру, начавшемуся раньше.
+        EventLog(physical_dataset_id=physical_id, case_id="D0", activity="Из прошлого",
+                 timestamp_start=datetime(2025, 1, 10, tzinfo=UTC),
+                 timestamp_end=datetime(2025, 1, 10, 1, tzinfo=UTC)),
+    ])
+    await db_session.commit()
+    patch = await client.patch(url, headers=headers, json={
+        "global_filters": {"period": "custom", "case_start_range": period, "granularity": "D"},
+    })
+    assert patch.json()["effective_filters"]["case_start_range"] == period
+    assert (await client.get(url, headers=headers)).json()["effective_filters"][
+        "case_start_range"
+    ] == period
+
+    load = PostgresEventLogRepository.load_to_dataframe
+    selections = []
+
+    async def counted_load(self, dataset_id, filters=None):
+        selections.append(filters)
+        return await load(self, dataset_id, filters)
+
+    monkeypatch.setattr(PostgresEventLogRepository, "load_to_dataframe", counted_load)
+    response = await client.get(f"{url}/overview-data", headers=headers)
+    assert response.status_code == 200
+    items = response.json()
+    assert len(selections) == 1
+    assert selections[0].case_start_range is not None
+    kpi = {w["config"]["metric"]: items[str(w["id"])]["value"]
+           for w in widgets if w["widget_type"] == "kpi_card"}
+    assert kpi["total_cases"] == 7
+    assert kpi["total_events"] == 29
+    dynamics = next(w for w in widgets if w["widget_type"] == "monthly_dynamics"
+                    and w["tab"] == "overview")
+    assert sum(point["y"] for point in items[str(dynamics["id"])]["data"]) == 29
+    assert items[str(dynamics["id"])]["data"][-1] == {"x": "2025-01-16", "y": 1}
+
+    await client.patch(url, headers=headers, json={"global_filters": {"period": "all"}})
+    result = (await client.get(f"{url}/overview-data", headers=headers)).json()
+    total = next(w for w in widgets if w["config"].get("metric") == "total_events")
+    assert result[str(total["id"])]["value"] == 62
 
 
 async def test_monthly_dynamics_widget_data(
