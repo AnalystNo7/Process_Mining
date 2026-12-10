@@ -1,5 +1,5 @@
 import io
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 from sqlalchemy import select
@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.db.models.datasets import PhysicalDataset
 from app.db.models.event_log import EventLog
 from app.db.repositories.event_log import PostgresEventLogRepository
+from app.services.boxplot_service import build_boxplot
 from app.services.physical_dataset_service import process_upload
 from app.services.widget_data_service import (
     _pick_duration_unit,
@@ -435,6 +436,64 @@ async def test_widget_data_query_param_overrides_limit(
     )
     assert resp.status_code == 200
     assert len(resp.json()["traces"]) == 2
+
+
+async def test_boxplot_summary_and_window_preserve_coincident_points(
+    client, analyst_user, db_session, tmp_path, monkeypatch,
+) -> None:
+    _, widgets = await _setup(client, analyst_user.headers, db_session, analyst_user.id, tmp_path)
+    widget = next(w for w in widgets if w["widget_type"] == "operation_durations_boxplot")
+    physical_id = await db_session.scalar(select(PhysicalDataset.id))
+    start = datetime(2025, 1, 12, tzinfo=UTC)
+    db_session.add_all([
+        EventLog(physical_dataset_id=physical_id, case_id=f"long-{i}", activity="Старт",
+                 timestamp_start=start, timestamp_end=start + timedelta(seconds=seconds))
+        for i, seconds in enumerate([5400, 5400, 5400, 10000])
+    ])
+    await db_session.commit()
+    headers = analyst_user.headers
+    url = f"/api/v1/widgets/{widget['id']}"
+    read_events = PostgresEventLogRepository.load_to_dataframe
+    loads = 0
+
+    async def counted_load(self, dataset_id, filters=None):
+        nonlocal loads
+        loads += 1
+        return await read_events(self, dataset_id, filters)
+
+    monkeypatch.setattr(PostgresEventLogRepository, "load_to_dataframe", counted_load)
+    summary = await client.get(f"{url}/data", headers=headers, params={"boxplot_summary": True})
+    assert summary.status_code == 200
+    box = next(t for t in summary.json()["traces"] if t["name"] == "Старт")
+    assert "y" not in box
+    assert box["q1"] == box["median"] == box["q3"] == 3600
+    assert box["lowerfence"] == box["upperfence"] == 3600
+    assert summary.json()["outside_count"] == 4
+
+    points_url = f"{url}/boxplot-points"
+    window = await client.get(points_url, headers=headers, params={"low": 5400, "high": 5400})
+    assert window.status_code == 200
+    series = next(t for t in window.json()["series"] if t["name"] == "Старт")
+    assert series["values"] == [5400, 5400, 5400]
+    assert series["after"] == 1
+
+    shifted = await client.get(points_url, headers=headers, params={"low": 5401, "high": 10000})
+    assert shifted.json()["total"] == 1
+    assert next(t for t in shifted.json()["series"] if t["name"] == "Старт")["values"] == [10000]
+    outside = await client.get(points_url, headers=headers, params={"outside": True})
+    assert [x["value"] for x in outside.json()["items"]] == [10000, 5400, 5400, 5400]
+    assert loads == 1
+
+
+def test_boxplot_dense_window_exposes_every_point_across_pages() -> None:
+    samples = pd.DataFrame({"activity": "A", "own_duration_sec": [1] * 5000 + [100] * 1005})
+    boxplot = build_boxplot(samples, "activity", 15, "frequency")
+    first = boxplot.points(98, 102, 1)
+    second = boxplot.points(98, 102, 2)
+    assert first["total"] == second["total"] == 1005
+    assert first["series"][0]["values"] == [100] * 1000
+    assert second["series"][0]["values"] == [100] * 5
+    assert boxplot.outside(12)["items"] == []
 
 
 async def test_case_duration_cdf_widget_data(

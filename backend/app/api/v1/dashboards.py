@@ -223,6 +223,7 @@ async def get_widget_data(
     col_limit: int | None = Query(default=None, ge=1, le=50),
     duration_breakdown: bool = False,
     use_dashboard_period: bool = False,
+    boxplot_summary: bool = False,
     db: AsyncSession = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -244,6 +245,35 @@ async def get_widget_data(
         widget = await dashboard_service.get_widget(db, widget_id)
         return await widget_data_service.compute_widget_data(
             db, widget, overrides=overrides, use_dashboard_period=use_dashboard_period,
+            boxplot_summary=boxplot_summary,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except BusinessRuleError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.get("/widgets/{widget_id}/boxplot-points")
+async def get_widget_boxplot_points(
+    widget_id: int,
+    low: float = Query(default=0, ge=0, allow_inf_nan=False),
+    high: float | None = Query(default=None, ge=0, allow_inf_nan=False),
+    page: int = Query(default=1, ge=1),
+    outside: bool = False,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    sort_by: str | None = Query(default=None),
+    use_dashboard_period: bool = False,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if not outside and (high is None or high < low):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Укажите диапазон длительностей")
+    try:
+        widget = await dashboard_service.get_widget(db, widget_id)
+        return await widget_data_service.compute_boxplot_points(
+            db, widget, {"limit": limit, "sort_by": sort_by},
+            use_dashboard_period=use_dashboard_period, low=low, high=high or 0.0,
+            page=page, outside=outside,
         )
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

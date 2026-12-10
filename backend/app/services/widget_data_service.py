@@ -35,7 +35,7 @@ from app.domain.mining.sla import aggregate_sla_compliance, evaluate_sla
 from app.domain.mining.variants import summarize_variants
 from app.domain.mining.workday import WorkdayCalculator
 from app.domain.types import EventFilter
-from app.services import analytics_service, dashboard_service
+from app.services import analytics_service, boxplot_service, dashboard_service
 from app.services.duration_breakdown_service import compute_duration_breakdown
 from app.tasks.compute_stats import build_stats
 
@@ -589,14 +589,12 @@ async def compute_overview_data(
     return result
 
 
-async def compute_widget_data(
+async def _widget_context(
     db: AsyncSession,
     widget: DashboardWidget,
-    overrides: dict[str, Any] | None = None,
-    *,
-    use_dashboard_period: bool = False,
-) -> dict[str, Any]:
-    """Рассчитывает одну карточку с временными переопределениями её настроек."""
+    overrides: dict[str, Any] | None,
+    use_dashboard_period: bool,
+) -> tuple[VirtualDataset, EventFilter | None, dict[str, Any]]:
     dashboard = await db.get(Dashboard, widget.dashboard_id)
     if dashboard is None:
         raise EntityNotFoundError("Дашборд виджета не найден")
@@ -608,6 +606,22 @@ async def compute_widget_data(
     )
     event_filter = _widget_filter(widget, filters)
     config = _widget_config(widget, virtual, filters, overrides)
+    return virtual, event_filter, config
+
+
+async def compute_widget_data(
+    db: AsyncSession,
+    widget: DashboardWidget,
+    overrides: dict[str, Any] | None = None,
+    *,
+    use_dashboard_period: bool = False,
+    boxplot_summary: bool = False,
+) -> dict[str, Any]:
+    """Рассчитывает одну карточку с временными переопределениями её настроек."""
+    virtual, event_filter, config = await _widget_context(db, widget, overrides, use_dashboard_period)
+    if boxplot_summary and widget.widget_type == "operation_durations_boxplot":
+        boxplot = await boxplot_service.load_boxplot(db, virtual, event_filter, config)
+        return boxplot.summary()
     if widget.widget_type == "duration_breakdown" or (
         widget.widget_type == "duration_bottleneck_heatmap" and config.get("duration_breakdown")
     ):
@@ -620,3 +634,16 @@ async def compute_widget_data(
         )
     selection = await _load_selection(db, virtual, event_filter, [widget])
     return await run_in_threadpool(handler, selection, config)
+
+
+async def compute_boxplot_points(
+    db: AsyncSession, widget: DashboardWidget, overrides: dict[str, Any], *,
+    use_dashboard_period: bool, low: float, high: float, page: int, outside: bool,
+) -> dict[str, Any]:
+    if widget.widget_type != "operation_durations_boxplot":
+        raise BusinessRuleError("Карточка не содержит ящик с усами")
+    virtual, event_filter, config = await _widget_context(db, widget, overrides, use_dashboard_period)
+    boxplot = await boxplot_service.load_boxplot(db, virtual, event_filter, config)
+    if outside:
+        return await run_in_threadpool(boxplot.outside, page)
+    return boxplot.points(low, high, page)

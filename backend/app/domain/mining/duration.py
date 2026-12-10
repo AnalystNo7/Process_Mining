@@ -3,6 +3,7 @@
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 import pandas as pd
 
 
@@ -73,44 +74,42 @@ def compute_operation_durations_boxplot(
                  захочет показать в подсказке без пересчёта).
     Пустой df или отсутствующая колонка `own_duration_sec` → {'traces': []}.
     """
+    return {
+        "traces": [
+            {**boxplot_statistics(name, values), "y": values.tolist()}
+            for name, values in operation_duration_groups(df, activity_col, limit, sort_by)
+        ]
+    }
+
+
+def operation_duration_groups(
+    df: pd.DataFrame, activity_col: str, limit: int, sort_by: str,
+) -> list[tuple[str, NDArray[np.float64]]]:
     if df.empty or "own_duration_sec" not in df.columns:
-        return {"traces": []}
-
+        return []
     durations = df[[activity_col, "own_duration_sec"]].dropna()
-    if durations.empty:
-        return {"traces": []}
+    grouped = durations.groupby(activity_col)["own_duration_sec"]
+    ranked = grouped.median() if sort_by == "duration" else grouped.size()
+    values = durations["own_duration_sec"].to_numpy(dtype=float)
+    indices = grouped.indices
+    return [
+        (str(activity), values[indices[activity]])
+        for activity in ranked.sort_values(ascending=False).head(limit).index
+    ]
 
-    if sort_by == "duration":
-        ranked = (
-            durations.groupby(activity_col)["own_duration_sec"]
-            .median()
-            .sort_values(ascending=False)
-        )
-    else:
-        ranked = durations.groupby(activity_col).size().sort_values(ascending=False)
-    counts = ranked.head(limit)
 
-    traces: list[dict[str, Any]] = []
-    for activity in counts.index:
-        values = durations.loc[
-            durations[activity_col] == activity, "own_duration_sec"
-        ].to_numpy(dtype=float)
-        if values.size == 0:
-            continue
-        traces.append(
-            {
-                "name": str(activity),
-                "y": values.tolist(),
-                "n": int(values.size),
-                "q1": float(np.percentile(values, 25)),
-                "median": float(np.percentile(values, 50)),
-                "q3": float(np.percentile(values, 75)),
-                "mean": float(values.mean()),
-                "min": float(values.min()),
-                "max": float(values.max()),
-            }
-        )
-    return {"traces": traces}
+def boxplot_statistics(name: str, values: NDArray[np.float64]) -> dict[str, Any]:
+    q1, median, q3 = np.percentile(values, [25, 50, 75])
+    return {
+        "name": name,
+        "n": int(values.size),
+        "q1": float(q1),
+        "median": float(median),
+        "q3": float(q3),
+        "mean": float(values.mean()),
+        "min": float(values.min(axis=0)),
+        "max": float(values.max(axis=0)),
+    }
 
 
 def compute_case_duration_cdf(

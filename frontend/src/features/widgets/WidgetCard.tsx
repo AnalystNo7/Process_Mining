@@ -17,7 +17,7 @@ import {
   Spin,
   Tooltip,
 } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { getWidgetData, updateWidget, type Widget } from '@/api/dashboards';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -105,6 +105,20 @@ export function WidgetCard({
   const queryClient = useQueryClient();
   const hasControls = DURATION_CONTROL_TYPES.has(widget.widget_type);
   const isBreakdown = widget.widget_type === 'duration_breakdown';
+  const isBoxplot = widget.widget_type === 'operation_durations_boxplot';
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(!isBreakdown);
+  useEffect(() => {
+    if (visible || !cardRef.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(cardRef.current);
+    return () => observer.disconnect();
+  }, [visible]);
   const isHeatmap = widget.widget_type === 'duration_bottleneck_heatmap';
   // CDF длительности кейсов: цель SLA (часы) редактируется прямо в шапке
   // карточки и сохраняется в config виджета (линия SLA на графике следует
@@ -171,9 +185,9 @@ export function WidgetCard({
   const widgetQuery = useQuery({
     queryKey: ['widget-data', widget.id, scope, overrides],
     queryFn: ({ signal }) => getWidgetData(widget.id, {
-      ...overrides, use_dashboard_period: true,
+      ...overrides, use_dashboard_period: true, boxplot_summary: isBoxplot || undefined,
     }, signal),
-    enabled: batchData === undefined,
+    enabled: batchData === undefined && visible,
     // T43.1: при ошибке (таймаут, 500) не ретраим бесконечно — сразу
     // покажем Empty с сообщением, чтобы пользователь не сидел на <Spin />.
     retry: 1,
@@ -212,6 +226,7 @@ export function WidgetCard({
 
   return (
     <Card
+      ref={cardRef}
       size="small"
       className="widget-card"
       title={
@@ -355,7 +370,7 @@ export function WidgetCard({
         ) : undefined
       }
     >
-      {isLoading ? (
+      {isLoading || !visible ? (
         <div style={{ textAlign: 'center', padding: 24 }}>
           <Spin />
         </div>
@@ -376,7 +391,10 @@ export function WidgetCard({
               </>
             )
           ) : (
-            <WidgetContent type={widget.widget_type} data={data} showLabels={showLabels} rowSize={rowSize} />
+            <WidgetContent
+              type={widget.widget_type} data={data} showLabels={showLabels} rowSize={rowSize}
+              boxplot={isBoxplot ? { widgetId: widget.id, limit, sortBy, scope } : undefined}
+            />
           )}
         </ErrorBoundary>
       )}

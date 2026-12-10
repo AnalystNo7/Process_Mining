@@ -1,8 +1,10 @@
-import { useState } from 'react';
-import { Button, Empty, Modal, Slider, Space, Table, Typography, type TableColumnsType } from 'antd';
+import { useMemo, useState } from 'react';
+import { skipToken, useQuery } from '@tanstack/react-query';
+import { Alert, Button, Empty, Modal, Pagination, Slider, Space, Spin, Table, Typography, type TableColumnsType } from 'antd';
 import type { Data, Layout } from 'plotly.js';
 
 import type { CytoscapeElement } from '@/api/analytics';
+import { getBoxplotOutside, getBoxplotWindow, type BoxplotSettings } from '@/api/dashboards';
 import { Plot } from '@/components/Plot';
 import { ProcessGraph } from '@/components/ProcessGraph';
 import { formatDuration } from '@/lib/format';
@@ -14,6 +16,7 @@ import {
 } from '@/lib/table';
 
 import { durationPlotHeight } from './durationLayout';
+import { boxplotLanes } from './boxplotLanes';
 import { Pill } from '@/components/Pill';
 import { SLA_STATUS, statusView } from '@/lib/status';
 
@@ -721,7 +724,7 @@ function OperationsSummaryShort({
 
 interface BoxplotTrace {
   name: string;
-  y: number[];
+  y?: number[];
   n: number;
   q1: number;
   median: number;
@@ -729,72 +732,120 @@ interface BoxplotTrace {
   mean: number;
   min: number;
   max: number;
+  lowerfence?: number;
+  upperfence?: number;
 }
 
 type BoxRowSize = 'compact' | 'normal' | 'large';
+type DurationWindow = [number, number];
+
+interface BoxplotData {
+  traces: BoxplotTrace[];
+  full_end?: number;
+  typical_end?: number;
+  outside_count?: number;
+}
 
 function OperationDurationsBoxplot({
-  data, rowSize,
+  data, rowSize, settings,
 }: {
   rowSize: BoxRowSize;
-  data: { traces: BoxplotTrace[] };
+  data: BoxplotData;
+  settings?: BoxplotSettings;
 }) {
-  const [windowRange, setWindowRange] = useState<[number, number] | null>(null);
+  const [windowRange, setWindowRange] = useState<DurationWindow | null>(null);
+  const [sliderRange, setSliderRange] = useState<DurationWindow>();
   const [plotWidth, setPlotWidth] = useState(600);
+  const [pointsPage, setPointsPage] = useState(1);
+  const [listPage, setListPage] = useState(1);
   const [listOpen, setListOpen] = useState(false);
-  if (!data.traces || data.traces.length === 0) {
-    return <Empty description="Нет данных для построения" />;
-  }
-  const fullEnd = data.traces.reduce((end, tr) => Math.max(end, tr.max), 1);
-  const whisker = data.traces.reduce((end, tr) => {
-    const fence = tr.q3 + 1.5 * (tr.q3 - tr.q1);
-    return tr.y.reduce((upper, value) => value <= fence ? Math.max(upper, value) : upper, end);
-  }, 0);
-  const typicalEnd = Math.min(fullEnd, Math.max(1, whisker * 1.05));
-  const [left, right] = windowRange && windowRange[1] <= fullEnd
-    ? windowRange : [0, typicalEnd];
+  const remoteSettings = data.typical_end === undefined ? undefined : settings;
+  const fullEnd = data.full_end ?? data.traces.reduce((end, tr) => Math.max(end, tr.max), 1);
+  const typicalEnd = useMemo(() => {
+    if (data.typical_end !== undefined) return data.typical_end;
+    const whisker = data.traces.reduce((end, tr) => {
+      const fence = tr.q3 + 1.5 * (tr.q3 - tr.q1);
+      return (tr.y ?? []).reduce((upper, value) => value <= fence ? Math.max(upper, value) : upper, end);
+    }, 0);
+    return Math.min(fullEnd, Math.max(1, whisker * 1.05));
+  }, [data, fullEnd]);
+  const [left, right] = windowRange && windowRange[1] <= fullEnd ? windowRange : [0, typicalEnd];
+  const points = useQuery({
+    queryKey: ['boxplot-points', remoteSettings, left, right, pointsPage],
+    queryFn: remoteSettings && data.traces.length
+      ? ({ signal }) => getBoxplotWindow(remoteSettings, left, right, pointsPage, signal)
+      : skipToken,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const outside = useQuery({
+    queryKey: ['boxplot-outside', remoteSettings, listPage],
+    queryFn: remoteSettings && listOpen
+      ? ({ signal }) => getBoxplotOutside(remoteSettings, listPage, signal)
+      : skipToken,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const shownPoints = useMemo(() => {
+    if (remoteSettings) {
+      return new Map(points.data?.series.map((tr) => [tr.name, tr]));
+    }
+    return new Map(data.traces.map((tr) => {
+      const fence = 1.5 * (tr.q3 - tr.q1);
+      const values = (tr.y ?? []).filter((v) => v >= left && v <= right &&
+        (v < tr.q1 - fence || v > tr.q3 + fence)).sort((a, b) => a - b);
+      const after = (tr.y ?? []).reduce((n, value) => n + Number(value > right), 0);
+      return [tr.name, { values, after }];
+    }));
+  }, [remoteSettings, points.data, data.traces, left, right]);
+  const legacyOutside = useMemo(() => (
+    remoteSettings ? [] : data.traces.flatMap((tr) => (tr.y ?? [])
+      .filter((value) => value > typicalEnd)
+      .map((value, index) => ({ key: JSON.stringify([tr.name, index]), name: tr.name, value })))
+      .sort((a, b) => b.value - a.value)
+  ), [remoteSettings, data.traces, typicalEnd]);
+
+  if (data.traces.length === 0) return <Empty description="Нет данных для построения" />;
+
+  const setWindow = (next: DurationWindow | null) => {
+    setSliderRange(undefined);
+    setWindowRange(next);
+    setPointsPage(1);
+  };
   const boxHeight = { compact: 16, normal: 26, large: 40 }[rowSize];
   const spacing = 8;
-  const gapInSeconds = spacing * (right - left) / plotWidth;
+  const gap = spacing * (right - left) / plotWidth;
   const centers: number[] = [];
   const outX: number[] = [];
   const outY: number[] = [];
   const outText: string[] = [];
   let rowsHeight = 0;
   for (const tr of data.traces) {
-    const fence = 1.5 * (tr.q3 - tr.q1);
-    const values = tr.y.filter(v => v >= left && v <= right &&
-      (v < tr.q1 - fence || v > tr.q3 + fence)).sort((a, b) => a - b);
-    // Each lane can be reused once the previous marker is a diameter away.
-    const laneEnds: number[] = [];
-    const lanes = values.map(value => {
-      let lane = laneEnds.findIndex(end => value - end >= gapInSeconds);
-      if (lane < 0) lane = laneEnds.length;
-      laneEnds[lane] = value;
-      return lane;
-    });
-    const height = Math.max(boxHeight + 18, laneEnds.length * spacing + 12);
+    const values = shownPoints.get(tr.name)?.values ?? [];
+    const { lanes, count } = boxplotLanes(values, gap);
+    const height = Math.max(boxHeight + 18, count * spacing + 12);
     const center = rowsHeight + height / 2;
     centers.push(center);
     rowsHeight += height;
-    values.forEach((value, i) => {
+    values.forEach((value, index) => {
       outX.push(value);
-      outY.push(center + (lanes[i] - (laneEnds.length - 1) / 2) * spacing);
+      outY.push(center + (lanes[index] - (count - 1) / 2) * spacing);
       outText.push(formatDuration(value));
     });
   }
-  // T45: один Plotly box-trace на операцию. boxmean: true рисует пунктирную
-  // линию среднего поверх медианы — позволяет видеть скос распределения.
-  // Нативный hover ящика и сырые точки-выбросы отключены (boxpoints:false,
-  // hoverinfo:skip), т.к. Plotly показал бы значения как «300к» секунд.
-  // Вместо них — два scatter-слоя ниже с подсказками в д/ч/м/с.
-  // Горизонтальная ориентация: операции по оси Y, длительность по X — при
-  // многих операциях карточка растёт в высоту, имена не налезают.
-  const boxTraces = data.traces.map((tr, index) => ({
+
+  const boxes = data.traces.map((tr, index) => ({
     type: 'box',
     name: tr.name,
-    x: tr.y,
-    y0: centers[index],
+    ...(tr.y ? { x: tr.y, y0: centers[index] } : {
+      y: [centers[index]],
+      q1: [tr.q1],
+      median: [tr.median],
+      q3: [tr.q3],
+      mean: [tr.mean],
+      lowerfence: [tr.lowerfence],
+      upperfence: [tr.upperfence],
+    }),
     width: boxHeight,
     orientation: 'h',
     boxmean: true,
@@ -803,22 +854,16 @@ function OperationDurationsBoxplot({
     marker: { color: CHART.primary },
     line: { color: CHART.primary },
   }));
-  // Слой сводки: маркер у медианы каждой операции с полной подсказкой.
   const summaryTrace = {
     type: 'scatter',
     mode: 'markers',
     x: data.traces.map((tr) => tr.median),
     y: centers,
-    text: data.traces.map(tr => tr.name),
+    text: data.traces.map((tr) => tr.name),
     marker: { color: CHART.primary, size: 12, symbol: 'line-ns-open' },
     customdata: data.traces.map((tr) => [
-      formatDuration(tr.median),
-      formatDuration(tr.mean),
-      formatDuration(tr.q1),
-      formatDuration(tr.q3),
-      formatDuration(tr.min),
-      formatDuration(tr.max),
-      tr.n,
+      formatDuration(tr.median), formatDuration(tr.mean), formatDuration(tr.q1),
+      formatDuration(tr.q3), formatDuration(tr.min), formatDuration(tr.max), tr.n,
     ]),
     hovertemplate:
       '%{text}<br>медиана: %{customdata[0]}<br>среднее: %{customdata[1]}' +
@@ -832,18 +877,13 @@ function OperationDurationsBoxplot({
     mode: 'markers',
     x: outX,
     y: outY,
-    marker: { color: CHART.primary, size: 7, line: { width: 1, color: "#fff" } },
+    marker: { color: CHART.primary, size: 7, line: { width: 1, color: '#fff' } },
     customdata: outText,
     hovertemplate: 'выброс: %{customdata}<extra></extra>',
     showlegend: false,
   };
-  const traces = [...boxTraces, summaryTrace, outlierTrace];
-  const outside = data.traces.flatMap((tr) => tr.y
-    .filter((value) => value > typicalEnd)
-    .map((value, index) => ({ key: JSON.stringify([tr.name, index]), name: tr.name, value })))
-    .sort((a, b) => b.value - a.value);
   const labels = data.traces.map((tr) => {
-    const count = tr.y.reduce((n, value) => n + Number(value > right), 0);
+    const count = shownPoints.get(tr.name)?.after;
     return truncateLabel(tr.name, 28) + (count ? `  (+${count} →)` : '');
   });
   const tickvals = durationTicks(right - left).tickvals.map((value) => left + value);
@@ -852,7 +892,6 @@ function OperationDurationsBoxplot({
     margin: { l: 200, r: 16, t: 16, b: 48 },
     showlegend: false,
     dragmode: 'zoom',
-    // Ось длительности — снизу (X); операции — слева (Y).
     xaxis: {
       title: { text: 'Длительность' },
       tickmode: 'array',
@@ -861,8 +900,6 @@ function OperationDurationsBoxplot({
       tickvals,
       ticktext: tickvals.map((value) => formatDuration(value)),
     },
-    // Полное имя операции остаётся в name (видно в hover), подпись слева
-    // обрезается, чтобы длинные названия помещались.
     yaxis: {
       tickmode: 'array',
       tickvals: centers,
@@ -873,46 +910,66 @@ function OperationDurationsBoxplot({
       automargin: true,
     },
   };
+  const outsideCount = data.outside_count ?? legacyOutside.length;
+  const listed = remoteSettings
+    ? (outside.data?.items ?? []).map((item, index) => ({ ...item, key: `${listPage}:${index}` }))
+    : legacyOutside;
   return (
     <>
       <Space wrap size="small" style={{ paddingInline: 8 }}>
         <Button size="small" type={left === 0 && right === typicalEnd ? 'primary' : 'default'}
-          onClick={() => setWindowRange(null)}>Типичный диапазон</Button>
-        <Button size="small" onClick={() => setWindowRange([0, fullEnd])}>Весь диапазон</Button>
-        <Button size="small" disabled={!outside.length} onClick={() => setListOpen(true)}>
-          За границей типичного диапазона: {outside.length}
+          onClick={() => setWindow(null)}>Типичный диапазон</Button>
+        <Button size="small" onClick={() => setWindow([0, fullEnd])}>Весь диапазон</Button>
+        <Button size="small" disabled={!outsideCount} onClick={() => { setListPage(1); setListOpen(true); }}>
+          За границей типичного диапазона: {outsideCount}
         </Button>
+        {remoteSettings && points.isLoading && <Spin size="small" />}
       </Space>
-      <TallPlotBox
-      height={rowsHeight + 64}
-    >
-      <Plot
-        data={traces as Data[]}
-        layout={layout}
-        style={PLOT_STYLE}
-        config={{ ...PLOT_CONFIG, doubleClick: false }}
-        onInitialized={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
-        onUpdate={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
-        onRelayout={(event) => {
-          const lo = Math.max(0, Number(event['xaxis.range[0]']));
-          const hi = Math.min(fullEnd, Number(event['xaxis.range[1]']));
-          if (hi > lo) setWindowRange([lo, hi]);
-        }}
-        useResizeHandler
-      />
+      {points.isError && <Alert type="error" message="Не удалось загрузить выбросы"
+        action={<Button size="small" onClick={() => points.refetch()}>Повторить</Button>} />}
+      {points.data && points.data.total > points.data.page_size && (
+        <Pagination aria-label="Страницы выбросов" current={pointsPage}
+          total={points.data.total} pageSize={points.data.page_size} onChange={setPointsPage}
+          size="small" showSizeChanger={false} showTotal={(total) => `Выбросов в окне: ${total}`} />
+      )}
+      <TallPlotBox height={rowsHeight + 64}>
+        <Plot
+          data={[...boxes, summaryTrace, outlierTrace] as Data[]}
+          layout={layout}
+          style={PLOT_STYLE}
+          config={{ ...PLOT_CONFIG, doubleClick: false }}
+          onInitialized={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
+          onUpdate={(_, el) => setPlotWidth(Math.max(1, el.clientWidth - 216))}
+          onRelayout={(event) => {
+            const lo = Math.max(0, Number(event['xaxis.range[0]'] ?? event['xaxis.range']?.[0]));
+            const hi = Math.min(fullEnd, Number(event['xaxis.range[1]'] ?? event['xaxis.range']?.[1]));
+            if (hi > lo && (lo !== left || hi !== right)) setWindow([lo, hi]);
+          }}
+          useResizeHandler
+        />
       </TallPlotBox>
       {fullEnd > typicalEnd && (
         <div style={{ padding: '0 20px 8px' }}>
           <Typography.Text type="secondary">Окно просмотра: {formatDuration(left)} – {formatDuration(right)} из {formatDuration(fullEnd)}</Typography.Text>
           <Slider range={{ draggableTrack: true }} min={0} max={fullEnd}
-            step={Math.min(1, typicalEnd / 100)} value={[left, right]}
+            step={Math.min(1, typicalEnd / 100)} value={sliderRange ?? [left, right]}
             tooltip={{ formatter: (value) => formatDuration(value ?? 0) }}
-            onChange={([lo, hi]: number[]) => { if (hi > lo) setWindowRange([lo, hi]); }} />
+            onChange={([lo, hi]: number[]) => setSliderRange([lo, hi])}
+            onChangeComplete={([lo, hi]: number[]) => {
+              if (hi > lo) setWindow([lo, hi]);
+              else setSliderRange(undefined);
+            }} />
         </div>
       )}
       <Modal open={listOpen} onCancel={() => setListOpen(false)} footer={null}
-        title={`Длительности свыше ${formatDuration(typicalEnd)} · ${outside.length}`}>
-        <Table size="small" dataSource={outside} pagination={TABLE_PAGINATION_BIG}
+        title={`Длительности свыше ${formatDuration(typicalEnd)} · ${outsideCount}`}>
+        {outside.isError && <Alert type="error" message="Не удалось загрузить список"
+          action={<Button size="small" onClick={() => outside.refetch()}>Повторить</Button>} />}
+        <Table size="small" dataSource={listed} rowKey="key" loading={remoteSettings ? outside.isLoading : false}
+          pagination={remoteSettings ? {
+            current: listPage, total: outside.data?.total ?? outsideCount,
+            pageSize: outside.data?.page_size ?? 100, onChange: setListPage, showSizeChanger: false,
+          } : TABLE_PAGINATION_BIG}
           columns={[
             { title: 'Операция', dataIndex: 'name' },
             { title: 'Длительность', dataIndex: 'value', render: (v: number) => formatDuration(v) },
@@ -1226,12 +1283,14 @@ export function WidgetContent({
   data,
   showLabels = false,
   rowSize = 'normal',
+  boxplot,
 }: {
   type: string;
   data: Record<string, unknown>;
   /** Подписи значений на графиках (переключатель в шапке WidgetCard). */
   showLabels?: boolean;
   rowSize?: BoxRowSize;
+  boxplot?: BoxplotSettings;
 }) {
   switch (type) {
     case 'kpi_card': {
@@ -1263,7 +1322,7 @@ export function WidgetContent({
     case 'top_paths_graph':
       return <TopPaths data={data as never} />;
     case 'operation_durations_boxplot':
-      return <OperationDurationsBoxplot rowSize={rowSize} data={data as never} />;
+      return <OperationDurationsBoxplot key={JSON.stringify(boxplot)} rowSize={rowSize} data={data as never} settings={boxplot} />;
     case 'case_duration_cdf':
       return <CaseDurationCdf data={data as never} showLabels={showLabels} />;
     case 'duration_bottleneck_heatmap':

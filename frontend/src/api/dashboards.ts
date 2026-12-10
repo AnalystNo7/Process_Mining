@@ -140,7 +140,7 @@ export async function updateDashboardLayout(
 
 export async function getWidgetData(
   widgetId: number,
-  params?: { limit?: number; sort_by?: string; stat?: string; col_limit?: number; duration_breakdown?: boolean; use_dashboard_period?: boolean },
+  params?: { limit?: number; sort_by?: string; stat?: string; col_limit?: number; duration_breakdown?: boolean; use_dashboard_period?: boolean; boxplot_summary?: boolean },
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   // T43.1: явный таймаут 30 сек — чтобы зависший виджет не держал
@@ -159,4 +159,45 @@ export async function getOverviewData(dashboardId: number, signal?: AbortSignal)
     `/dashboards/${dashboardId}/overview-data`, { timeout: 30_000, signal },
   );
   return data;
+}
+
+export interface BoxplotSettings {
+  widgetId: number;
+  limit: number;
+  sortBy: string;
+  scope?: object;
+}
+
+interface BoxplotPage {
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+interface BoxplotPoints extends BoxplotPage {
+  series: { name: string; values: number[]; after: number }[];
+}
+
+interface BoxplotOutside extends BoxplotPage {
+  items: { name: string; value: number }[];
+}
+
+async function fetchBoxplotPage<T>(
+  settings: BoxplotSettings, params: Record<string, number | boolean>, signal: AbortSignal,
+) {
+  const { data } = await apiClient.get<T>(`/widgets/${settings.widgetId}/boxplot-points`, {
+    params: { ...params, limit: settings.limit, sort_by: settings.sortBy, use_dashboard_period: true },
+    signal, timeout: 30_000,
+  });
+  return data;
+}
+
+export function getBoxplotWindow(
+  settings: BoxplotSettings, low: number, high: number, page: number, signal: AbortSignal,
+) {
+  return fetchBoxplotPage<BoxplotPoints>(settings, { low, high, page }, signal);
+}
+
+export function getBoxplotOutside(settings: BoxplotSettings, page: number, signal: AbortSignal) {
+  return fetchBoxplotPage<BoxplotOutside>(settings, { outside: true, page }, signal);
 }

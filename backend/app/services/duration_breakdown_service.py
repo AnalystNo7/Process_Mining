@@ -3,11 +3,11 @@
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.db.models.datasets import VirtualDataset
-from app.domain.mining.filters import apply_filter
+from app.db.repositories.event_log import PostgresEventLogRepository
 from app.domain.mining.workday import WorkdayCalculator
 from app.domain.types import EventFilter
 from app.services import analytics_service
@@ -35,9 +35,9 @@ def duration_event(
     }
 
 
-def _names(names: pd.Series) -> list[str | None]:
-    values = sorted(set(names.dropna()) - {""})
-    return [*values, None] if names.isna().any() or names.eq("").any() else values
+def _names(names: list[str | None]) -> list[str | None]:
+    values = sorted({name for name in names if name})
+    return [*values, None] if None in names or "" in names else [*values]
 
 
 async def compute_duration_breakdown(
@@ -46,18 +46,21 @@ async def compute_duration_breakdown(
     config: dict[str, Any],
     event_filter: EventFilter | None,
 ) -> dict[str, Any]:
-    all_events = await analytics_service.load_vd_dataframe(db, virtual)
-    events = apply_filter(all_events, event_filter) if event_filter is not None else all_events
+    events = await analytics_service.load_vd_dataframe(db, virtual, event_filter)
+    names = await PostgresEventLogRepository(db).filter_values(virtual.physical_dataset_id)
     is_request = virtual.config.get("study") == "requests"
     timezone = virtual.config["timezone"] if is_request else "Europe/Moscow"
     calendar = WorkdayCalculator(timezone=ZoneInfo(timezone))
     column = "activity" if is_request else analytics_service.activity_column(config["activity_level"])
-    return {
-        "is_request": is_request,
-        "departments": _names(all_events["department"]),
-        "employees": _names(all_events["resource"]),
-        "events": [
+    def serialize() -> list[dict[str, Any]]:
+        return [
             duration_event(row, getattr(row, column), calendar, is_request)
             for row in events.itertuples(index=False)
-        ],
+        ]
+
+    return {
+        "is_request": is_request,
+        "departments": _names(names["department"]),
+        "employees": _names(names["resource"]),
+        "events": await run_in_threadpool(serialize),
     }
